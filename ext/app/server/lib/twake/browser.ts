@@ -42,6 +42,15 @@ fetch("${BROWSER_PREFIX}/api/documents", {
 }).catch(() => { document.getElementById("status").textContent = "The document could not be created."; });
 </script></body></html>`;
 
+const SHARE_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Grist</title></head>
+<body style="margin:0"><div id="root"></div><script src="${BROWSER_PREFIX}/static/share.js"></script></body></html>`;
+
+/** The pages that may frame the share dialog, TWAKE_SHARE_FRAME_ANCESTORS (those of Drive); without it, none */
+export function frameAncestors(configured = process.env.TWAKE_SHARE_FRAME_ANCESTORS): string {
+  return configured?.trim() || "'none'";
+}
+
 function signedIn(db: HomeDBManager, req: express.Request) {
   const mreq = req as RequestWithLogin;
   return Boolean(mreq.userId && mreq.userId !== db.getAnonymousUserId());
@@ -56,13 +65,20 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
 
   app.use(`${BROWSER_PREFIX}/static`, express.static(ASSETS, { fallthrough: false, maxAge: "1h" }));
 
+  // The share dialog, the service of the intent SHARE that Drive frames
+  app.get(`${BROWSER_PREFIX}/share/`, (req, res) => {
+    res.set("Content-Security-Policy", `frame-ancestors ${frameAncestors()}`);
+    res.type("html").send(SHARE_PAGE);
+  });
+
   // The id token of the SSO and the Workplace of the person, for the Twake bar and the share page
   app.get(`${BROWSER_PREFIX}/api/session`, userId, expressWrap(async (req, res) => {
     // It carries the token of the person: no cache keeps it
     res.set("Cache-Control", "no-store");
     if (!signedIn(db(), req)) { return res.status(401).json({ refresh: true }); }
     const mreq = req as RequestWithLogin;
-    const reply = sessionReply(mreq.session?.oidc?.idToken, mreq.user?.options?.ssoExtraInfo, Date.now() / 1000);
+    const reply = sessionReply(mreq.session?.oidc?.idToken, mreq.user?.options?.ssoExtraInfo, Date.now() / 1000,
+      mreq.user?.loginEmail ?? "");
     res.status(reply.status).json(reply.body);
   }));
 

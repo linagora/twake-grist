@@ -6,7 +6,7 @@ const reply = (status: number, body: unknown) => vi.fn(async () => new Response(
 
 describe("the session of the page", () => {
   it("gives the id token and the workplace", async () => {
-    const session = { sub: "alice", id_token: "t", workplace_fqdn: "alice.example" };
+    const session = { sub: "alice", email: "alice@example.com", id_token: "t", workplace_fqdn: "alice.example" };
     expect(await fetchSession(reply(200, session) as unknown as typeof fetch)).toEqual({ kind: "ready", session });
   });
   it("asks for a new sign in on 401, and stays off the platform otherwise", async () => {
