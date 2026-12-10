@@ -19,12 +19,12 @@ export function idTokenExpiry(idToken: unknown): number | null {
 }
 
 export type SessionReply =
-  | { status: 200, body: { sub: string | null, id_token: string, workplace_fqdn: string } }
+  | { status: 200, body: { sub: string | null, email: string, id_token: string, workplace_fqdn: string } }
   | { status: 401, body: { refresh: true } }
   | { status: 404, body: { reason: "not_on_the_platform" } };
 
 export function sessionReply(
-  idToken: unknown, person: { sub?: unknown, workplaceFqdn?: unknown } | undefined, nowSeconds: number,
+  idToken: unknown, person: { sub?: unknown, workplaceFqdn?: unknown } | undefined, nowSeconds: number, email = "",
 ): SessionReply {
   const workplaceFqdn = person?.workplaceFqdn;
   if (typeof workplaceFqdn !== "string" || !workplaceFqdn) {
@@ -36,6 +36,9 @@ export function sessionReply(
   }
   return {
     status: 200,
-    body: { sub: typeof person?.sub === "string" ? person.sub : null, id_token: idToken as string, workplace_fqdn: workplaceFqdn },
+    body: {
+      sub: typeof person?.sub === "string" ? person.sub : null, email, id_token: idToken as string,
+      workplace_fqdn: workplaceFqdn,
+    },
   };
 }

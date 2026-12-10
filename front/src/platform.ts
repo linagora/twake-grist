@@ -3,6 +3,7 @@ import { createSdk, type Sdk } from "@linagora/twake-sdk";
 /** What the extension gives the pages of Grist: the id token of the SSO and the Workplace of the person. */
 export interface TwakeSession {
   sub: string | null;
+  email: string;
   id_token: string;
   workplace_fqdn: string;
 }
