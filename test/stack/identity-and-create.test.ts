@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { ADMIN, Browser, GRIST, INSTANCE } from "./helpers.ts";
+import { ADMIN, Browser, createFromDrive, GRIST, INSTANCE } from "./helpers.ts";
 import { listen } from "./rabbit.ts";
 
 let events: Awaited<ReturnType<typeof listen>>;
@@ -31,12 +31,15 @@ test("a person without sub or e-mail is refused", async () => {
   assert.equal(res.status, 400);
 });
 
-test("Create > Grist in a folder of Drive opens a new document and says where its pointer goes", async () => {
+test("Create > Grist in a folder of Drive: a page, whose post makes the document and says where its pointer goes", async () => {
   const alice = new Browser();
-  const start = `${GRIST}/twake/new?instance=${INSTANCE("alice")}&dir_id=dir-of-alice`;
-  const { url } = await alice.login(start, "alice");
-  assert.match(url.pathname, /^\/o\/[\w-]+\/[\w-]+/, `ended on ${url.href}`);
-  const created = (await events.events((e) => e.data?.placement)).find((e) => e.data?.placement);
+  const { page, body } = await createFromDrive(alice, "alice", "dir-of-alice");
+  assert.equal(page.status, 200);
+  assert.ok(body, "the post made no document");
+  assert.match(new URL(body.url).pathname, /^\/o\/[\w-]+\/[\w-]+/, `opens ${body.url}`);
+  const created = (await events.events((e) => e.data?.placement?.dir_id === "dir-of-alice"))
+    .find((e) => e.data?.placement?.dir_id === "dir-of-alice");
+  assert.equal(created?.data.id, body.id);
   assert.ok(created, "no document.created with a placement");
   assert.equal(created.type, "com.twake.grist.document.created.v1");
   const { proof, ...placement } = created.data.placement;
@@ -54,6 +57,28 @@ test("Create > Grist in a folder of Drive opens a new document and says where it
 
 test("a placement that is not a host and a folder id is refused", async () => {
   const bob = new Browser();
-  const { res } = await bob.login(`${GRIST}/twake/new?instance=bob/../x&dir_id=d`, "bob");
+  await bob.login(`${GRIST}/`, "bob");
+  const res = await bob.request(`${GRIST}/twake-ui/api/documents`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" },
+    body: JSON.stringify({ instance: "bob/../x", dir_id: "d" }),
+  });
   assert.equal(res.status, 400);
+});
+
+test("only Grist itself creates: the page alone creates nothing, a post from elsewhere or without the header is refused", async () => {
+  const bob = new Browser();
+  await bob.login(`${GRIST}/twake-ui/new?instance=${INSTANCE("bob")}&dir_id=page-only`, "bob");
+  const post = (headers: Record<string, string>) => bob.request(`${GRIST}/twake-ui/api/documents`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ instance: INSTANCE("bob"), dir_id: "page-only" }),
+  });
+  assert.equal((await post({ origin: "https://evil.example", "x-requested-with": "XMLHttpRequest" })).status, 403);
+  assert.equal((await post({ origin: GRIST })).status, 403);
+  const created = await events.events((e) => e.data?.placement?.dir_id === "page-only", 1500);
+  assert.deepEqual(created.filter((e) => e.data?.placement?.dir_id === "page-only"), []);
+});
+
+test("the admin routes are not under the prefix of the browser", async () => {
+  assert.equal((await fetch(`${GRIST}/twake/new?instance=x&dir_id=y`)).status, 404);
 });

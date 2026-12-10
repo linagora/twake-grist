@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { ADMIN, Browser, GRIST, INSTANCE } from "./helpers.ts";
+import { ADMIN, Browser, createFromDrive, GRIST, INSTANCE } from "./helpers.ts";
 import { listen } from "./rabbit.ts";
 
 let events: Awaited<ReturnType<typeof listen>>;
@@ -22,7 +22,7 @@ const entryOf = async (who: string) =>
 before(async () => {
   events = await listen("admin");
   await bob.login(`${GRIST}/`, "bob");
-  await alice.login(`${GRIST}/twake/new?instance=${INSTANCE("alice")}&dir_id=admin`, "alice");
+  await createFromDrive(alice, "alice", "admin");
   docId = (await events.events((e) => e.data?.placement?.dir_id === "admin"))
     .find((e) => e.data?.placement?.dir_id === "admin").data.id;
   const res = await alice.request(`${GRIST}/o/docs/api/docs/${docId}/access`, {

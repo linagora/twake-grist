@@ -108,9 +108,14 @@ export function accessChangesOfAudit(action: string, details: unknown): AccessCh
     .map((u: any) => ({ documentId, userId: u.id, access: u.access ?? null }));
 }
 
-/** An instance is a host with an optional port, a folder id has no path or query in it. */
+/**
+ * An instance is a host with an optional port, a folder id has no path or
+ * query in it (the root of a Drive is "io.cozy.files.root-dir").
+ */
 export function parsePlacement(instance: unknown, dirId: unknown): Placement | null {
   if (typeof instance !== "string" || typeof dirId !== "string") { return null; }
-  if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(instance) || !/^[\w-]{1,100}$/.test(dirId)) { return null; }
+  if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(instance) || !/^[\w.-]{1,100}$/.test(dirId) || dirId.includes("..")) {
+    return null;
+  }
   return { instance: instance.toLowerCase(), dir_id: dirId };
 }

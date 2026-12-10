@@ -53,6 +53,10 @@ test("an event names its actor by sub", () => {
 test("a placement takes a host and a folder id, nothing else", () => {
   assert.deepEqual(parsePlacement("Alice.g.example:4680", "io-cozy-files-root"),
     { instance: "alice.g.example:4680", dir_id: "io-cozy-files-root" });
+  assert.deepEqual(parsePlacement("alice.g.example:4680", "io.cozy.files.root-dir"),
+    { instance: "alice.g.example:4680", dir_id: "io.cozy.files.root-dir" });
+  assert.equal(parsePlacement("alice", "a/../b"), null);
+  assert.equal(parsePlacement("alice", ".."), null);
   assert.equal(parsePlacement("alice/../x", "root"), null);
   assert.equal(parsePlacement("alice", "a?b=c"), null);
   assert.equal(parsePlacement(undefined, "root"), null);
