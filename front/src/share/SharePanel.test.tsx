@@ -28,6 +28,8 @@ describe("the share dialog", () => {
     mount("alice@example.com");
     await waitFor(() => expect(screen.getByText("Bob Durand")).toBeTruthy());
     expect(screen.getByText("Share with")).toBeTruthy();
+    // One remove button: bob's, not her own
+    expect(screen.getAllByRole("button", { name: /remove|retirer/i })).toHaveLength(1);
     expect((screen.getByRole("switch") as HTMLInputElement).disabled).toBe(false);
   });
 

@@ -34,7 +34,9 @@ export function renewSession(win: Window = window): boolean {
   const last = Number(win.sessionStorage.getItem(RENEW_KEY) ?? 0);
   if (Date.now() - last < RENEW_WINDOW_MS) { return false; }
   win.sessionStorage.setItem(RENEW_KEY, String(Date.now()));
-  win.location.assign(`/login?next=${encodeURIComponent(win.location.href)}`);
+  // Grist takes a path to come back to, not a URL
+  const { pathname, search, hash } = win.location;
+  win.location.assign(`/login?next=${encodeURIComponent(pathname + search + hash)}`);
   return true;
 }
 

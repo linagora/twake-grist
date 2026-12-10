@@ -46,7 +46,7 @@ async function entryPointsOf(db: HomeDBManager, userId: number): Promise<EntryPo
 }
 
 /** An owner of the document, whose rights read everything about it: a direct owner, else the owner of its personal site. */
-async function ownerIdOf(db: HomeDBManager, docId: string): Promise<number | null> {
+export async function ownerIdOf(db: HomeDBManager, docId: string): Promise<number | null> {
   const rows: { user_id: number }[] = await db.connection.query(
     `SELECT user_id FROM (
        SELECT gu.user_id, 0 AS rank FROM acl_rules a JOIN groups g ON g.id = a.group_id

@@ -5,6 +5,7 @@ import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import log from "app/server/lib/log";
 import { trustOrigin } from "app/server/lib/requestUtils";
+import { ownerIdOf } from "app/server/lib/twake/admin";
 import { EVENT_TYPES, makeEvent, parsePlacement } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { sessionReply } from "app/server/lib/twake/session";
@@ -13,6 +14,9 @@ import { homeWorkspace, keepCreationProof } from "app/server/lib/twake/store";
 import { randomBytes, randomUUID } from "crypto";
 import * as express from "express";
 import * as path from "path";
+
+// The pseudo-person of Grist that stands for anyone with the link
+const EVERYONE = "everyone@getgrist.com";
 
 /**
  * The routes the browser reaches, under /twake-ui/: the routes of the side
@@ -70,6 +74,28 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     res.set("Content-Security-Policy", `frame-ancestors ${frameAncestors()}`);
     res.type("html").send(SHARE_PAGE);
   });
+
+  /**
+   * The accesses of a document, for anyone who has it: Grist gives them whole
+   * to an owner only, and the share dialog shows them to everyone (P9). They
+   * are read with the rights of an owner once Grist says the person may read
+   * the document; changing them still goes through Grist, owners only.
+   */
+  app.get(`${BROWSER_PREFIX}/api/documents/:docId/accesses`, userId, expressWrap(async (req, res) => {
+    if (!signedIn(db(), req)) { throw new ApiError("sign in first", 401); }
+    const docId = req.params.docId;
+    const me = (req as RequestWithLogin).userId!;
+    const ownerId = await ownerIdOf(db(), docId);
+    if (!ownerId) { throw new ApiError("no such document", 404); }
+    const scope = { urlId: docId, userId: ownerId };
+    // A role of her own, not the one the public link gives to anyone
+    const effective = db().unwrapQueryResult(await db().getDocAccess(scope, { flatten: true, excludeUsersWithoutAccess: true }));
+    const withAccess = new Set(effective.users.filter((u) => u.access && u.email !== EVERYONE).map((u) => u.id));
+    if (!withAccess.has(me)) { throw new ApiError("no access", 403); }
+    const all = db().unwrapQueryResult(await db().getDocAccess(scope));
+    // The guests of the site with no access to this document are left out
+    res.json({ ...all, users: all.users.filter((u) => withAccess.has(u.id) || u.email === EVERYONE) });
+  }));
 
   // The id token of the SSO and the Workplace of the person, for the Twake bar and the share page
   app.get(`${BROWSER_PREFIX}/api/session`, userId, expressWrap(async (req, res) => {

@@ -62,17 +62,22 @@ export function SharePanel({ docId, me, suggest, onLoaded, onClose }: SharePanel
   }
   const mine = accesses.people.find((p) => p.email.toLowerCase() === me.toLowerCase());
   const manages = (mine?.role ?? mine?.inherited) === "owners";
-  const members: Member[] = accesses.people.map((p) => ({
-    id: p.email,
-    name: p.name,
-    email: p.email,
-    role: (p.role ?? p.inherited) as string,
-    isCurrentUser: p.email.toLowerCase() === me.toLowerCase(),
-    // A role received from the site or the workspace is changed there, not on the document
-    canChangeRole: manages && p.role !== null,
-    canRemove: manages && p.role !== null,
-    subtitle: p.role === null ? t("inherited") : undefined,
-  }));
+  const members: Member[] = accesses.people.map((p) => {
+    const isMe = p.email.toLowerCase() === me.toLowerCase();
+    // A role received from the site or the workspace is changed there, not on the document; an owner does not take
+    // her own access away from here, which could leave the document without one
+    const editable = manages && p.role !== null && !isMe;
+    return {
+      id: p.email,
+      name: p.name,
+      email: p.email,
+      role: (p.role ?? p.inherited) as string,
+      isCurrentUser: isMe,
+      canChangeRole: editable,
+      canRemove: editable,
+      subtitle: p.role === null ? t("inherited") : undefined,
+    };
+  });
 
   const add = async () => {
     for (const m of picked) {
