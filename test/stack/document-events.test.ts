@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { Browser, GRIST, INSTANCE } from "./helpers.ts";
+import { Browser, createFromDrive, GRIST, INSTANCE } from "./helpers.ts";
 import { listen } from "./rabbit.ts";
 
 let events: Awaited<ReturnType<typeof listen>>;
@@ -18,7 +18,7 @@ const api = (method: string, path: string, body?: unknown) => alice.request(`${G
 before(async () => {
   events = await listen("document-events");
   await new Browser().login(`${GRIST}/`, "bob");
-  await alice.login(`${GRIST}/twake/new?instance=${INSTANCE("alice")}&dir_id=events`, "alice");
+  await createFromDrive(alice, "alice", "events");
   const created = (await events.events((e) => e.data?.placement?.dir_id === "events"))
     .find((e) => e.data?.placement?.dir_id === "events");
   docId = created.data.id;

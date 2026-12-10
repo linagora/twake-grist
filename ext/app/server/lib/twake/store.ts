@@ -83,6 +83,12 @@ export async function authorIdOf(db: HomeDBManager, instance: string, email?: st
   return rows.length === 1 ? rows[0].id : null;
 }
 
+/** The workspace Grist makes with a personal site, by its name; renamed, the first one made */
+export function homeWorkspace<W extends { id: number; name: string; removedAt?: Date | null }>(workspaces: W[]) {
+  const live = workspaces.filter((ws) => !ws.removedAt);
+  return live.find((ws) => ws.name === "Home") ?? live.sort((a, b) => a.id - b.id)[0];
+}
+
 export async function keepCreationProof(db: HomeDBManager, docId: string, proof: string) {
   await db.connection.query(
     `INSERT INTO twake_gestures (doc_id, creation_proof) VALUES ($1, $2)
