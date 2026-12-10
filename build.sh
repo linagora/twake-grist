@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Builds the twake-grist image: grist-core at the commit of GRIST_CORE_SHA, with
+# ext/ of this repository compiled in. Usage: ./build.sh [tag]
+set -euo pipefail
+cd "$(dirname "$0")"
+GRIST_CORE_SHA=$(cat GRIST_CORE_SHA)
+SRC=.grist-core
+if [[ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$GRIST_CORE_SHA" ]]; then
+  rm -rf "$SRC"
+  git init -q "$SRC"
+  git -C "$SRC" fetch -q --depth 1 https://github.com/gristlabs/grist-core "$GRIST_CORE_SHA"
+  git -C "$SRC" checkout -q FETCH_HEAD
+fi
+docker buildx build --load -t "twake-grist:${1:-dev}" \
+  --build-arg GRIST_BUILD_CHANNEL=release \
+  --build-arg GRIST_BUILD_COMMIT="${GRIST_CORE_SHA:0:7}" \
+  --build-context ext=ext "$SRC"

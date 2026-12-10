@@ -1,0 +1,9 @@
+{
+  "name": "twake-grist",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:unit": "node --no-warnings --test test/unit/*.test.ts",
+    "test:stack": "node --no-warnings --test --test-concurrency=1 test/stack/*.test.ts"
+  }
+}
