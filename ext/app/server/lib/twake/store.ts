@@ -79,6 +79,16 @@ export async function keepCreationProof(db: HomeDBManager, docId: string, proof:
       ON CONFLICT (doc_id) DO UPDATE SET creation_proof = EXCLUDED.creation_proof`, [docId, proof]);
 }
 
+/** Uses the creation proof of a document up: true when it was this one. */
+export async function useCreationProof(db: HomeDBManager, docId: string, proof: string): Promise<boolean> {
+  const result = await db.connection.query(
+    `UPDATE twake_gestures SET creation_proof = NULL WHERE doc_id = $1 AND creation_proof = $2 RETURNING doc_id`,
+    [docId, proof]);
+  // On Postgres, TypeORM gives an UPDATE as [rows, count]
+  const rows = Array.isArray(result[0]) ? result[0] : result;
+  return rows.length > 0;
+}
+
 /** Every person of Grist the Workplace knows: those with a sub. */
 export async function allPeople(db: HomeDBManager): Promise<Person[]> {
   const rows: { email: string, options: any }[] = await db.connection.query(
