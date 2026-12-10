@@ -19,14 +19,16 @@ describe("signing in again", () => {
   afterEach(() => sessionStorage.clear());
   const win = (framed: boolean) => {
     const assign = vi.fn();
-    const w = { self: {}, top: {}, sessionStorage, location: { href: "http://g/doc/1", assign } } as unknown as Window;
+    const location = { href: "http://g/o/docs/d1/Budget?p=2#a", pathname: "/o/docs/d1/Budget", search: "?p=2", hash: "#a", assign };
+    const w = { self: {}, top: {}, sessionStorage, location } as unknown as Window;
     if (!framed) { (w as any).top = (w as any).self; }
     return { w, assign };
   };
   it("goes to the login of Grist once a minute at most, back to the page", () => {
     const { w, assign } = win(false);
     expect(renewSession(w)).toBe(true);
-    expect(assign).toHaveBeenCalledWith("/login?next=http%3A%2F%2Fg%2Fdoc%2F1");
+    // A path: Grist puts a URL after its own origin
+    expect(assign).toHaveBeenCalledWith("/login?next=%2Fo%2Fdocs%2Fd1%2FBudget%3Fp%3D2%23a");
     expect(renewSession(w)).toBe(false);
   });
   it("never in the frame of another app", () => {

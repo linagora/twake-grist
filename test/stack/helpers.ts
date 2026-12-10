@@ -86,8 +86,18 @@ export class Browser {
     return { res, url: u };
   }
 
-  /** Logs in at the SSO: starts at a page of Grist, fills the portal form, ends back in Grist. */
+  /**
+   * Logs in at the SSO: starts at a page of Grist, fills the portal form, ends
+   * back in Grist. Right after Grist starts, its OIDC callback may not find the
+   * state of the login in the session ("Missing OIDC information"): one more try.
+   */
   async login(start: string, user: string, password = env.USER_PASSWORD) {
+    const first = await this.loginOnce(start, user, password);
+    if (first.res.status !== 500 || !first.url.pathname.startsWith("/oauth2/callback")) { return first; }
+    return this.loginOnce(start, user, password);
+  }
+
+  private async loginOnce(start: string, user: string, password: string) {
     let { res, url } = await this.go(start);
     if (url.host !== new URL(AUTH).host) { return { res, url }; }
     const html = await res.text();

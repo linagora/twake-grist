@@ -63,8 +63,9 @@ async function call(fetchImpl: typeof fetch, method: string, url: string, body?:
   return res.json().catch(() => null);
 }
 
+// Read through the extension, which gives them to anyone who has the document; Grist gives them whole to owners only
 export const loadAccesses = async (docId: string, fetchImpl: typeof fetch = fetch) =>
-  toAccesses(await call(fetchImpl, "GET", `${API}/docs/${encodeURIComponent(docId)}/access`));
+  toAccesses(await call(fetchImpl, "GET", `/twake-ui/api/documents/${encodeURIComponent(docId)}/accesses`));
 
 export const setAccess = (docId: string, email: string, role: Role | null, fetchImpl: typeof fetch = fetch) =>
   call(fetchImpl, "PATCH", `${API}/docs/${encodeURIComponent(docId)}/access`, deltaOf(email, role));

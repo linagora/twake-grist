@@ -23,11 +23,21 @@ The extension speaks the contract of the app `twake` of Docs, so that the side s
   - `POST /twake/documents/:id/grants/`: uses the proof of a creation from Drive up;
   - `/twake/grants/…`: Grist has no grants yet, every source has none;
   - `POST /twake/documents/:id/copies/`: not made yet (404).
-- `GET /twake/new?instance=&dir_id=`: "Create > Grist" from a folder of Drive, for the person signed in. The document goes in the Home workspace of her personal site, and its created event carries the folder and a creation proof.
+- Routes of the browser, under `/twake-ui/` (published):
+  - `GET /twake-ui/new?instance=&dir_id=`: "Create > Grist" from a folder of Drive. The page posts to `POST /twake-ui/api/documents` from Grist itself (origin and `X-Requested-With` checked): the document goes in the Home workspace of the personal site, and its created event carries the folder and a creation proof;
+  - `GET /twake-ui/api/session`: the id token of the SSO, the e-mail and the instance of the person, for the Twake bar and the share page; 401 when the id token is about to expire;
+  - `GET /twake-ui/api/documents/:id/accesses`: the accesses of a document, for anyone who has it (Grist gives them whole to owners only);
+  - `GET /twake-ui/share/`: the share dialog, the service of the intent SHARE that Drive frames (`frame-ancestors`: `TWAKE_SHARE_FRAME_ANCESTORS`, none when it is not set);
+  - `/twake-ui/static/`: the front (`bar.js`, `share.js`).
 
 Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login. The state of the extension (`twake_gestures`) is made at startup, on Postgres only.
+
+## Front
+
+`front/`: the Twake bar, loaded by Grist on all its pages (`GRIST_INCLUDE_CUSTOM_SCRIPT_URL=/twake-ui/static/bar.js`), and the share dialog, made with the share components of twake-mui. `build.sh` builds them into `ext/assets`, which the image keeps.
 
 ## Tests
 
 - `npm run test:unit`
 - `npm run test:stack`: against a running stack of Grist with a Workplace, named by the environment (`STACK_ENV`, `GRIST_URL`, `AUTH_URL`, `INSTANCE_SUFFIX`, `RABBIT_API`, see `test/stack/helpers.ts`).
+- `cd front && npx vitest run`
