@@ -158,6 +158,16 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
     res.json({ documents: 0, restored: 0, removed: 0, next: null });
   });
 
+  /**
+   * A copy of a pointer made in Drive. shortcut: Grist copies a document only
+   * with the credentials of whoever copies, which the service does not hold:
+   * the copy is not made, and the side service removes the copied pointer, which
+   * would open the original. Upgrade with a copy run on the doc worker.
+   */
+  app.post("/twake/documents/:docId/copies/", ...admin, (_req, res) => {
+    noDocument(res);
+  });
+
   // Every person the Workplace knows, for the night pass
   app.get("/twake/users/", ...admin, expressWrap(async (_req, res) => {
     res.json({ results: await allPeople(db()), next: null });
@@ -171,8 +181,11 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
    */
   app.post("/twake/documents/:docId/gestures/apply/", ...admin, expressWrap(async (req, res) => {
     const docId = req.params.docId;
+    // A move between drives gives or takes accesses through the groups of Grist, which come with lot 5: refused, the
+    // side service sends the pointer back where it was
+    if (req.body?.field === "move") { return res.status(403).json({ reason: "no_drive_grants_yet" }); }
     const gesture = GESTURES[req.body?.field];
-    if (!gesture) { throw new ApiError("field: title, trash or restore", 400); }
+    if (!gesture) { throw new ApiError("field: title, trash, restore or move", 400); }
     const asOf = asOfParam(req.body.as_of);
     if (!await ownerIdOf(db(), docId)) { return noDocument(res); }
     const instance = req.body.author_instance ?? req.body.owner_instance;

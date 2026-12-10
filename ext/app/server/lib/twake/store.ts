@@ -39,6 +39,16 @@ export async function isNotStale(manager: EntityManager, docId: string, field: G
   return !last || asOf.getTime() >= new Date(last).getTime();
 }
 
+/**
+ * A change made in Grist itself dates its field too, so that an older gesture
+ * from Drive, delivered late, does not undo it.
+ */
+export async function stampDate(db: HomeDBManager, docId: string, field: GestureField, at: Date) {
+  await db.connection.query(
+    `INSERT INTO twake_gestures (doc_id, ${field}) VALUES ($1, $2)
+      ON CONFLICT (doc_id) DO UPDATE SET ${field} = GREATEST(twake_gestures.${field}, EXCLUDED.${field})`, [docId, at]);
+}
+
 export async function keepDate(manager: EntityManager, docId: string, field: GestureField, at: Date) {
   await manager.query(`UPDATE twake_gestures SET ${field} = $2 WHERE doc_id = $1`, [docId, at]);
 }

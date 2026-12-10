@@ -7,9 +7,16 @@ import {
   accessChangesOfAudit, CloudEvent, documentEventOfAudit, EVENT_TYPES, makeEvent,
 } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
-import { peopleByIds } from "app/server/lib/twake/store";
+import { GestureField, peopleByIds, stampDate } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
+
+/** The changes made in Grist that date the field a gesture from Drive is checked against */
+const DATED: Partial<Record<string, GestureField>> = {
+  [EVENT_TYPES.documentUpdated]: "title_at",
+  [EVENT_TYPES.documentTrashed]: "trash_at",
+  [EVENT_TYPES.documentRestored]: "trash_at",
+};
 
 /** The sub of who did it, as the request tells: the user of a request, or of the session of a document. */
 function actorSubOf(requestOrSession: RequestOrSession): string | null {
@@ -32,6 +39,8 @@ export function createTwakeAuditLogger(db: HomeDBManager, publisher: Publisher):
     const actor = actorSubOf(requestOrSession);
     const at = () => ({ id: randomUUID(), now: new Date(), actor });
     const doc = documentEventOfAudit(properties.action, properties.details);
+    const field = doc && DATED[doc.type];
+    if (field) { await stampDate(db, doc.data.id, field, new Date()); }
     if (doc) {
       const data = doc.type === EVENT_TYPES.documentCreated && actor ? { ...doc.data, creator: actor } : doc.data;
       return [makeEvent(doc.type, data, at())];

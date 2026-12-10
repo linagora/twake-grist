@@ -6,14 +6,26 @@ Licensed under the GNU Affero General Public License v3.0; grist-core, under the
 
 - `GRIST_CORE_SHA`: the commit of grist-core the image is built from (v1.7.23).
 - `./build.sh [tag]`: builds `twake-grist:<tag>`.
+- `manifest/`: the cozy app `gristng` (pointers of Grist, the routes that open and create them, the SHARE intent).
 
 ## What ext/ adds
 
-- Events: the changes of a document (created, renamed, trashed, restored, deleted, access changed) are published as CloudEvents `com.twake.grist.*` on the `activity` exchange of `TWAKE_AMQP_URL`, after the change. A publish that fails is logged.
-- `POST /twake/users/` (bearer `TWAKE_ADMIN_TOKEN`): a person made in advance, with her `sub`, instance and organization.
-- `GET /twake/new?instance=&dir_id=`: "Create > Grist" from a folder of Drive. The document goes in the Home workspace of the person, and its created event carries the folder.
+The extension speaks the contract of the app `twake` of Docs, so that the side service reads both alike. A document of Grist has no sub-pages: the tree of a document is the document alone.
 
-Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login.
+- Events: the changes of a document are published as CloudEvents `com.twake.grist.*` on the `activity` exchange of `TWAKE_AMQP_URL`, after the change: `document.created|updated|trashed|restored|deleted` (by `id`, with `creator`), `access.updated|deleted` (one per person, with her `sub` and instance). A publish that fails is logged.
+- A rename, trash or restore made in Grist dates its field, so that an older gesture from Drive does not undo it.
+- Routes of the side service, bearer `TWAKE_ADMIN_TOKEN` (closed when it is not set), never published:
+  - `POST /twake/users/`: a person made in advance, with her `sub`, instance and organization;
+  - `GET /twake/users/`: every person the Workplace knows;
+  - `POST /twake/entry-points/`: the documents of up to 200 people (`people`, `instances`, `within`);
+  - `GET /twake/documents/:id/`: a document, its owners and its people;
+  - `POST /twake/documents/:id/gestures/apply/`: title, trash, restore, dated (409 when older); a move between drives is refused until the groups of Grist (403);
+  - `POST /twake/documents/:id/grants/`: uses the proof of a creation from Drive up;
+  - `/twake/grants/…`: Grist has no grants yet, every source has none;
+  - `POST /twake/documents/:id/copies/`: not made yet (404).
+- `GET /twake/new?instance=&dir_id=`: "Create > Grist" from a folder of Drive, for the person signed in. The document goes in the Home workspace of her personal site, and its created event carries the folder and a creation proof.
+
+Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login. The state of the extension (`twake_gestures`) is made at startup, on Postgres only.
 
 ## Tests
 

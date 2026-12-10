@@ -110,7 +110,7 @@ test("an author nobody knows, a document that is not there, a gesture Grist does
   assert.equal((await gesture({ field: "title", title: "X", as_of: "2026-12-10T11:00:00Z", author_instance: "nobody.example" })).status, 403);
   const res = await admin("POST", "/documents/nope/gestures/apply/", { field: "trash", as_of: "2026-12-10T11:00:00Z", owner_instance: INSTANCE("alice") });
   assert.deepEqual(res, { status: 404, body: { reason: "no_document" } });
-  assert.equal((await gesture({ field: "move", as_of: "2026-12-10T11:00:00Z" })).status, 400);
+  assert.equal((await gesture({ field: "pin", as_of: "2026-12-10T11:00:00Z" })).status, 400);
 });
 
 test("the proof of a creation from Drive is used up once; a wrong one is refused", async () => {
@@ -126,4 +126,24 @@ test("the proof of a creation from Drive is used up once; a wrong one is refused
 test("Grist has no grants yet: none to list, none to bring in step", async () => {
   assert.deepEqual((await admin("GET", "/grants/")).body, { results: [], next: null });
   assert.deepEqual((await admin("POST", "/grants/members/", { source_kind: "shared_drive", source_id: "x", add: [], remove: [], at: "2026-12-10T12:00:00Z" })).body, { documents: [] });
+});
+
+test("a change made in Grist dates its field: an older gesture from Drive, delivered late, does not undo it", async () => {
+  const before = new Date(Date.now() - 1000).toISOString();
+  const res = await alice.request(`${GRIST}/o/docs/api/docs/${docId}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" },
+    body: JSON.stringify({ name: "Renamed in Grist" }),
+  });
+  assert.equal(res.status, 200);
+  await new Promise((r) => setTimeout(r, 300));
+  const late = await gesture({ field: "title", title: "Late from Drive", as_of: before, owner_instance: INSTANCE("alice") });
+  assert.equal(late.status, 409);
+  assert.equal((await entryOf("alice")).title, "Renamed in Grist");
+});
+
+test("before lot 5, a move between drives is refused, and a copy is not made", async () => {
+  assert.equal((await gesture({ field: "move", as_of: "2026-12-10T11:00:00Z", owner_instance: INSTANCE("alice") })).status, 403);
+  const copy = await admin("POST", `/documents/${docId}/copies/`, { key: "i:f", sub: "alice", title: "C" });
+  assert.deepEqual(copy, { status: 404, body: { reason: "no_document" } });
 });
