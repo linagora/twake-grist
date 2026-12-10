@@ -6,7 +6,7 @@ import { EVENT_TYPES, EventType, makeEvent } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
 import {
-  allPeople, authorIdOf, GestureField, isNotStale, keepDate, peopleByIds, Person, userIdOf,
+  allPeople, authorIdOf, GestureField, isNotStale, keepDate, peopleByIds, Person, useCreationProof, userIdOf,
 } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
@@ -133,6 +133,30 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
       grants: [],
     });
   }));
+
+  /**
+   * The pointer a creation from Drive asked for was written: its proof is used
+   * up. The grant of a shared drive that would come with it is not made yet
+   * (the groups of Grist, lot 5): 409, which the side service takes as an end.
+   */
+  app.post("/twake/documents/:docId/grants/", ...admin, expressWrap(async (req, res) => {
+    const docId = req.params.docId;
+    if (!await ownerIdOf(db(), docId)) { return noDocument(res); }
+    const proof = req.body?.creation_proof;
+    if (typeof proof !== "string" || !await useCreationProof(db(), docId, proof)) {
+      return res.status(403).json({ reason: "no_proof" });
+    }
+    if (req.body.source_kind) { return res.status(409).json({ reason: "no_drive_grants_yet" }); }
+    res.status(201).json({});
+  }));
+
+  // Grist has no grants yet (lot 5): every source has none, and there is nothing to recompute
+  app.get("/twake/grants/", ...admin, (_req, res) => { res.json({ results: [], next: null }); });
+  app.put("/twake/grants/members/", ...admin, (_req, res) => { res.json({ documents: [] }); });
+  app.post("/twake/grants/members/", ...admin, (_req, res) => { res.json({ documents: [] }); });
+  app.post("/twake/grants/recompute/", ...admin, (_req, res) => {
+    res.json({ documents: 0, restored: 0, removed: 0, next: null });
+  });
 
   // Every person the Workplace knows, for the night pass
   app.get("/twake/users/", ...admin, expressWrap(async (_req, res) => {

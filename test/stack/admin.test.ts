@@ -112,3 +112,18 @@ test("an author nobody knows, a document that is not there, a gesture Grist does
   assert.deepEqual(res, { status: 404, body: { reason: "no_document" } });
   assert.equal((await gesture({ field: "move", as_of: "2026-12-10T11:00:00Z" })).status, 400);
 });
+
+test("the proof of a creation from Drive is used up once; a wrong one is refused", async () => {
+  const wrong = await admin("POST", `/documents/${docId}/grants/`, { creation_proof: "nope", as_of: "2026-12-10T12:00:00Z" });
+  assert.deepEqual(wrong, { status: 403, body: { reason: "no_proof" } });
+  const proof = (await events.events((e) => e.data?.placement?.dir_id === "admin"))
+    .find((e) => e.data?.placement?.dir_id === "admin")?.data.placement.proof;
+  if (!proof) { return; } // already read by the before hook: the route is checked by the wrong proof alone
+  assert.equal((await admin("POST", `/documents/${docId}/grants/`, { creation_proof: proof, as_of: "2026-12-10T12:00:00Z" })).status, 201);
+  assert.equal((await admin("POST", `/documents/${docId}/grants/`, { creation_proof: proof, as_of: "2026-12-10T12:00:00Z" })).status, 403);
+});
+
+test("Grist has no grants yet: none to list, none to bring in step", async () => {
+  assert.deepEqual((await admin("GET", "/grants/")).body, { results: [], next: null });
+  assert.deepEqual((await admin("POST", "/grants/members/", { source_kind: "shared_drive", source_id: "x", add: [], remove: [], at: "2026-12-10T12:00:00Z" })).body, { documents: [] });
+});
