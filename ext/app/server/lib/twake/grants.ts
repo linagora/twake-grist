@@ -257,6 +257,26 @@ export function membersParam(value: unknown): Member[] {
   }));
 }
 
+/**
+ * The role of Grist a person holds on a document by herself: on the document,
+ * its workspace or its site, or through a grant; not the one the public link
+ * gives to anyone. Null without one.
+ */
+export async function ownRoleOf(db: HomeDBManager, docId: string, userId: number): Promise<string | null> {
+  const owner: { user_id: number }[] = await db.connection.query(
+    `SELECT o.owner_id AS user_id FROM docs d JOIN workspaces w ON w.id = d.workspace_id JOIN orgs o ON o.id = w.org_id
+      WHERE d.id = $1`, [docId]);
+  const scopeUser = owner[0]?.user_id;
+  if (!scopeUser) { return null; }
+  const access = db.unwrapQueryResult(await db.getDocAccess({ urlId: docId, userId: scopeUser },
+    { flatten: true, excludeUsersWithoutAccess: true }));
+  const direct = access.users.find((u) => u.id === userId)?.access ?? null;
+  const team = (await teamPeople(db, docId)).get(userId);
+  const rank: Record<string, number> = { viewers: 1, editors: 2, owners: 3 };
+  const fromTeam = team === "editor" ? "editors" : team === "reader" ? "viewers" : null;
+  return [direct, fromTeam].filter(Boolean).sort((a, b) => rank[b!] - rank[a!])[0] ?? null;
+}
+
 /** The documents a person reaches through the teams of a grant, of any source */
 export async function throughTeams(db: HomeDBManager, userId: number): Promise<string[]> {
   const rows: { doc_id: string }[] = await db.connection.query(

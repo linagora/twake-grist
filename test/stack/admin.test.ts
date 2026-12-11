@@ -147,15 +147,51 @@ test("a change made in Grist dates its field: an older gesture from Drive, deliv
   assert.equal((await entryOf("alice")).title, "Renamed in Grist");
 });
 
-test("a copy is not made yet", async () => {
-  const copy = await admin("POST", `/documents/${docId}/copies/`, { key: "i:f", sub: "alice", title: "C" });
-  assert.deepEqual(copy, { status: 404, body: { reason: "no_document" } });
+test("M5/M6: a copy made in Drive is a new document of whoever copied, made once per key", async () => {
+  const key = `${INSTANCE("alice")}:file-${Date.now()}`;
+  const first = await admin("POST", `/documents/${docId}/copies/`, { key, owner_instance: INSTANCE("alice"), title: "Copy of Plan" });
+  assert.equal(first.status, 201);
+  assert.notEqual(first.body.id, docId);
+  const again = await admin("POST", `/documents/${docId}/copies/`, { key, owner_instance: INSTANCE("alice"), title: "Copy of Plan" });
+  assert.deepEqual(again.body, { id: first.body.id, created: false });
+  const copy = (await admin("GET", `/documents/${first.body.id}/`)).body;
+  assert.equal(copy.title, "Copy of Plan");
+  assert.deepEqual(copy.owners.map((o: any) => o.sub), ["alice"]);
+  assert.ok(!copy.accessors.some((a: any) => a.sub === "bob"), "the shares of the source do not follow");
+  // M6: bob, an editor, copies it too: his own document
+  const byBob = await admin("POST", `/documents/${docId}/copies/`, { key: `${key}-bob`, author_instance: INSTANCE("bob"), author_email: "bob@grist-drive.test", title: "Mine" });
+  assert.equal(byBob.status, 201);
+  assert.deepEqual((await admin("GET", `/documents/${byBob.body.id}/`)).body.owners.map((o: any) => o.sub), ["bob"]);
+});
+
+test("a copy by someone a rule of the document keeps from reading all of it is refused, as Grist refuses her download", async () => {
+  const guarded = (await createFromDrive(alice, "alice", "admin-acl")).body!.id;
+  const asAlice = (path: string, method: string, body: unknown) => alice.request(`${GRIST}/o/docs/api/docs/${guarded}${path}`, {
+    method, headers: { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" },
+    body: JSON.stringify(body),
+  });
+  assert.equal((await asAlice("/access", "PATCH", { delta: { users: { "bob@grist-drive.test": "editors" } } })).status, 200);
+  assert.equal((await asAlice("/apply", "POST", [
+    ["AddRecord", "_grist_ACLResources", -1, { tableId: "Table1", colIds: "*" }],
+    ["AddRecord", "_grist_ACLRules", null, { resource: -1, aclFormula: "user.Access != OWNER", permissionsText: "-R" }],
+  ])).status, 200);
+  const byBob = await admin("POST", `/documents/${guarded}/copies/`, { key: `acl-${Date.now()}`, author_instance: INSTANCE("bob"), author_email: "bob@grist-drive.test", title: "Mine" });
+  assert.equal(byBob.status, 403, JSON.stringify(byBob.body));
+  const byAlice = await admin("POST", `/documents/${guarded}/copies/`, { key: `acl-a-${Date.now()}`, owner_instance: INSTANCE("alice"), title: "Mine" });
+  assert.equal(byAlice.status, 201);
+});
+
+test("a copy of a document someone cannot read, or that is not there, is refused", async () => {
+  const dave = await admin("POST", `/documents/${docId}/copies/`, { key: `k-${Date.now()}`, owner_instance: INSTANCE("dave") });
+  assert.equal(dave.status, 403);
+  assert.deepEqual(await admin("POST", "/documents/nope/copies/", { key: `k2-${Date.now()}`, owner_instance: INSTANCE("alice") }),
+    { status: 404, body: { reason: "no_document" } });
 });
 
 test("S1/S12/S11: moves between drives, by the owner only, dated", async () => {
   const run = Date.now().toString(36);
   const [one, two] = [`move-one-${run}`, `move-two-${run}`];
-  const ACME = "acme.example.net:4680";
+  const ACME = INSTANCE("acme");
   const t = (s: number) => new Date(Date.UTC(2027, 0, 1, 0, 0, s)).toISOString();
   const grantsOfDoc = async () => (await admin("GET", `/documents/${docId}/`)).body.grants.map((g: any) => g.source_id).sort();
   // S11: an editor may not take the document into a drive
