@@ -12,25 +12,27 @@ Licensed under the GNU Affero General Public License v3.0; grist-core, under the
 
 The extension speaks the contract of the app `twake` of Docs, so that the side service reads both alike. A document of Grist has no sub-pages: the tree of a document is the document alone.
 
-- Events: the changes of a document are published as CloudEvents `com.twake.grist.*` on the `activity` exchange of `TWAKE_AMQP_URL`, after the change: `document.created|updated|trashed|restored|deleted` (by `id`, with `creator`), `access.updated|deleted` (one per person, with her `sub` and instance). A publish that fails is logged.
+- Events: the changes of a document are published as CloudEvents `com.twake.grist.*` on the `activity` exchange of `TWAKE_AMQP_URL`, after the change: `document.created|updated|trashed|restored|deleted` (by `id`, with `creator`), `access.updated|deleted` (one per person, with her `sub` and instance), `grant.created|updated|deleted` (with the members it gives the document). An event the broker does not take waits in an outbox file (`TWAKE_OUTBOX_FILE`, by default `twake-outbox.jsonl` in `GRIST_INST_DIR`) and is sent again, in order.
+- Grants: a shared drive or a group of an organization reaches a document through two team groups of Grist (writers, readers) tied to the groups of the document. Grist still decides who gets in, and the strongest role wins. Grist rebuilds the groups of a document when its owner limits what it inherits or moves it to another workspace; the extension ties the teams back right after. A document deleted for good leaves its drives.
 - A rename, trash or restore made in Grist dates its field, so that an older gesture from Drive does not undo it.
 - Routes of the side service, bearer `TWAKE_ADMIN_TOKEN` (closed when it is not set), never published:
   - `POST /twake/users/`: a person made in advance, with her `sub`, instance and organization;
   - `GET /twake/users/`: every person the Workplace knows;
   - `POST /twake/entry-points/`: the documents of up to 200 people (`people`, `instances`, `within`);
-  - `GET /twake/documents/:id/`: a document, its owners and its people;
-  - `POST /twake/documents/:id/gestures/apply/`: title, trash, restore, dated (409 when older); a move between drives is refused until the groups of Grist (403);
-  - `POST /twake/documents/:id/grants/`: uses the proof of a creation from Drive up;
-  - `/twake/grants/…`: Grist has no grants yet, every source has none;
-  - `POST /twake/documents/:id/copies/`: not made yet (404).
+  - `GET /twake/documents/:id/`: a document, its owners, its people (members of a grant marked `managed`) and its grants;
+  - `POST /twake/documents/:id/gestures/apply/`: title, trash, restore and move between drives, dated (409 when older); a move by the owner only, or proven by a drive the document is in;
+  - `POST|DELETE /twake/documents/:id/grants/…`: a grant posed with the proof of a creation from Drive, or taken back;
+  - `/twake/grants/…`: the grants of a source, and its members, whole (`PUT`, 409 when older) or changed (`POST`);
+  - `POST /twake/documents/:id/copies/`: a copy in the personal site of whoever copies, once per key; refused when she has no role of her own, or when the access rules of the document keep part of it from her (as the download of Grist).
 - Routes of the browser, under `/twake-ui/` (published):
   - `GET /twake-ui/new?instance=&dir_id=`: "Create > Grist" from a folder of Drive. The page posts to `POST /twake-ui/api/documents` from Grist itself (origin and `X-Requested-With` checked): the document goes in the Home workspace of the personal site, and its created event carries the folder and a creation proof;
   - `GET /twake-ui/api/session`: the id token of the SSO, the e-mail and the instance of the person, for the Twake bar and the share page; 401 when the id token is about to expire;
-  - `GET /twake-ui/api/documents/:id/accesses`: the accesses of a document, for anyone who has it (Grist gives them whole to owners only);
+  - `GET /twake-ui/api/documents/:id/accesses`: the accesses of a document, for anyone who has it (Grist gives them whole to owners only), with its drives and their members, and its groups by their number of members;
+  - `POST|PATCH|DELETE /twake-ui/api/documents/:id/grants/…`: an owner shares with a group of her organization, from Grist itself; the group is checked with the side service (`TWAKE_SIDE_SERVICE_URL`, `TWAKE_SIDE_SERVICE_TOKEN`);
   - `GET /twake-ui/share/`: the share dialog, the service of the intent SHARE that Drive frames (`frame-ancestors`: `TWAKE_SHARE_FRAME_ANCESTORS`, none when it is not set);
   - `/twake-ui/static/`: the front (`bar.js`, `share.js`).
 
-Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login. The state of the extension (`twake_gestures`) is made at startup, on Postgres only.
+Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login. The state of the extension (`twake_gestures`, `twake_sources`, `twake_source_members`, `twake_grants`, `twake_copies`) is made at startup, on Postgres only.
 
 ## Front
 

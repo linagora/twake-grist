@@ -52,6 +52,17 @@ describe("the share dialog", () => {
     expect(screen.getAllByRole("button", { name: /remove|retirer/i })).toHaveLength(1);
   });
 
+  it("G1: a group is one line with its number of members, which the owner changes or removes", async () => {
+    const withGroup = { ...accesses, twake_grants: [{ id: "7", source_kind: "group", name: "Équipe RH",
+      role: "viewers", member_count: 3, members: [] }] };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(withGroup), { status: 200 })));
+    mount("alice@example.com");
+    await waitFor(() => expect(screen.getByText("Équipe RH")).toBeTruthy());
+    expect(screen.getByText("3 members")).toBeTruthy();
+    // bob's and the group's
+    expect(screen.getAllByRole("button", { name: /remove|retirer/i })).toHaveLength(2);
+  });
+
   it("says when the accesses cannot be read", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 403 })));
     mount("alice@example.com");

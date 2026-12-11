@@ -28,13 +28,13 @@ describe("the accesses Grist gives", () => {
   it("the members of a shared drive that holds the document, apart", () => {
     const sources = toAccesses({
       users: [],
-      twake_grants: [{ id: "g", source_kind: "shared_drive", name: "Équipe", members: [
+      twake_grants: [{ id: "g", source_kind: "shared_drive", name: "Équipe", role: "editors", members: [
         { email: "frank@example.com", name: "Frank Garcia", role: "editors" },
         { email: "gina@example.com", name: "", role: "viewers" },
         { email: "x@example.com", role: "nope" },
       ] }],
     }).sources;
-    expect(sources).toEqual([{ id: "g", kind: "shared_drive", name: "Équipe", members: [
+    expect(sources).toEqual([{ id: "g", kind: "shared_drive", name: "Équipe", role: "editors", memberCount: 3, members: [
       { email: "frank@example.com", name: "Frank Garcia", role: "editors" },
       { email: "gina@example.com", name: "gina@example.com", role: "viewers" },
     ] }]);

@@ -6,13 +6,15 @@ import { GristServer } from "app/server/lib/GristServer";
 import log from "app/server/lib/log";
 import { trustOrigin } from "app/server/lib/requestUtils";
 import { ownerIdOf } from "app/server/lib/twake/admin";
-import { grantsWithMembers, teamPeople } from "app/server/lib/twake/grants";
+import {
+  grantEventOf, grantOf, grantsOf, grantsWithMembers, poseGrant, removeGrant, teamMembersOf, teamPeople,
+} from "app/server/lib/twake/grants";
 import { EVENT_TYPES, makeEvent, parsePlacement } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { sessionReply } from "app/server/lib/twake/session";
 import { homeWorkspace, keepCreationProof } from "app/server/lib/twake/store";
 
-import { randomBytes, randomUUID } from "crypto";
+import { createHash, randomBytes, randomUUID } from "crypto";
 import * as express from "express";
 import * as path from "path";
 
@@ -54,6 +56,23 @@ const SHARE_PAGE = `<!doctype html>
 /** The pages that may frame the share dialog, TWAKE_SHARE_FRAME_ANCESTORS (those of Drive); without it, none */
 export function frameAncestors(configured = process.env.TWAKE_SHARE_FRAME_ANCESTORS): string {
   return configured?.trim() || "'none'";
+}
+
+/** The roles of Grist the dialog gives a group, as the grant keeps them: a group reads or edits, it owns nothing */
+const ROLE_OF_GROUP: Record<string, string> = { viewers: "reader", editors: "editor" };
+
+/** The id the stack gives a group of an organization, which its grant keeps as source: GroupDocID of cozy-stack */
+export const groupDocId = (organizationId: string, externalId: string) =>
+  "b2b-group-" + createHash("sha256").update(`${organizationId.trim()}\0${externalId.trim()}`).digest("hex").slice(0, 32);
+
+/** Whether a group lies in an organization, as the side service reads it in the directory */
+async function groupExists(organizationId: string, externalId: string): Promise<boolean> {
+  const base = process.env.TWAKE_SIDE_SERVICE_URL;
+  if (!base) { throw new ApiError("the directory cannot be asked", 503); }
+  const res = await fetch(`${base}/v1/organizations/${encodeURIComponent(organizationId)}/groups/${encodeURIComponent(externalId)}/exists`,
+    { headers: { authorization: `Bearer ${process.env.TWAKE_SIDE_SERVICE_TOKEN ?? ""}` } });
+  if (!res.ok) { throw new ApiError("the directory cannot be asked", 503); }
+  return Boolean((await res.json() as { exists?: boolean }).exists);
 }
 
 function signedIn(db: HomeDBManager, req: express.Request) {
@@ -101,6 +120,73 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
       // Who has it through a shared drive or a group: Grist does not list them, the dialog shows them apart (S8)
       twake_grants: await grantsWithMembers(db(), docId),
     });
+  }));
+
+  /**
+   * The person signed in and the id of the document, if she owns it: only an owner shares it with a group, from Grist
+   * itself. The address may name the document by its urlId; a fork is not shared.
+   */
+  const ownerOfDoc = async (req: express.Request, urlId: string) => {
+    if (!trustOrigin(req) || req.headers["x-requested-with"] !== "XMLHttpRequest") {
+      throw new ApiError("not from Grist itself", 403);
+    }
+    if (!signedIn(db(), req)) { throw new ApiError("sign in first", 401); }
+    const me = (req as RequestWithLogin).userId!;
+    const doc = await db().getDoc({ urlId, userId: me }).catch(() => null);
+    if (doc?.access !== "owners") { throw new ApiError("only an owner shares with a group", 403); }
+    if (doc.trunkId) { throw new ApiError("a fork is not shared with a group", 403); }
+    return { user: (req as RequestWithLogin).user, docId: doc.id };
+  };
+
+  /**
+   * Shares a document with a group of the organization of the owner (G1): the
+   * grant of the group, whose members the side service reads in the directory.
+   * The group must be one of her organization, as the directory says it.
+   */
+  app.post(`${BROWSER_PREFIX}/api/documents/:docId/grants`, userId, express.json(), expressWrap(async (req, res) => {
+    const { user, docId } = await ownerOfDoc(req, req.params.docId);
+    const organizationId = String(req.body?.organization_id ?? "");
+    const externalId = String(req.body?.external_id ?? "");
+    const role = ROLE_OF_GROUP[req.body?.role];
+    if (!organizationId || !externalId || !role) { throw new ApiError("organization_id, external_id and role", 400); }
+    if (user?.options?.ssoExtraInfo?.organizationId !== organizationId) {
+      throw new ApiError("a group of another organization cannot be shared with", 403);
+    }
+    if (!await groupExists(organizationId, externalId)) { throw new ApiError("unknown group", 400); }
+    const { grant, created } = await db().connection.transaction((m) => poseGrant(m, docId, {
+      source_kind: "group", source_id: groupDocId(organizationId, externalId), organization_id: organizationId,
+      external_id: externalId, owner_instance: null, name: typeof req.body.name === "string" ? req.body.name : null, role,
+    }));
+    if (created) {
+      await publisher.publish(makeEvent(EVENT_TYPES.grantCreated, grantEventOf(grant) as any,
+        { id: randomUUID(), now: new Date(), actor: user?.options?.ssoExtraInfo?.sub }));
+    }
+    res.status(created ? 201 : 200).json(grantOf(grant));
+  }));
+
+  // The role of a group on the document changed, or the group taken away (G6, G7); a drive is changed in Drive
+  app.patch(`${BROWSER_PREFIX}/api/documents/:docId/grants/:grantId`, userId, express.json(),
+    expressWrap(async (req, res) => {
+      const { docId } = await ownerOfDoc(req, req.params.docId);
+      const found = (await grantsOf(db().connection.manager, { docId, kind: "group" })).find((g) => g.id === req.params.grantId);
+      const role = ROLE_OF_GROUP[req.body?.role];
+      if (!found) { throw new ApiError("no such group on the document", 404); }
+      if (!role) { throw new ApiError("role", 400); }
+      const { grant } = await db().connection.transaction((m) => poseGrant(m, docId, { ...found, role }));
+      // The side service reads the members again and brings their pointers to the new role
+      await publisher.publish(makeEvent(EVENT_TYPES.grantUpdated, grantEventOf(grant) as any,
+        { id: randomUUID(), now: new Date() }));
+      res.json(grantOf(grant));
+    }));
+  app.delete(`${BROWSER_PREFIX}/api/documents/:docId/grants/:grantId`, userId, expressWrap(async (req, res) => {
+    const { docId } = await ownerOfDoc(req, req.params.docId);
+    const found = (await grantsOf(db().connection.manager, { docId, kind: "group" })).find((g) => g.id === req.params.grantId);
+    if (!found) { throw new ApiError("no such group on the document", 404); }
+    const members = await teamMembersOf(db(), found);
+    await db().connection.transaction((m) => removeGrant(m, found));
+    await publisher.publish(makeEvent(EVENT_TYPES.grantDeleted, { ...grantEventOf(found), members } as any,
+      { id: randomUUID(), now: new Date() }));
+    res.status(204).end();
   }));
 
   // The id token of the SSO and the Workplace of the person, for the Twake bar and the share page

@@ -1,10 +1,23 @@
 import { Alert, Button, MemberAutocomplete, MemberList, Switch } from "@linagora/twake-mui";
 import { useCallback, useEffect, useState } from "react";
 
-import { Accesses, EVERYONE, loadAccesses, Role, ROLES, setAccess } from "./access";
+import {
+  Accesses, addGroup, EVERYONE, Group, loadAccesses, removeGroup, Role, ROLES, setAccess, setGroupRole,
+} from "./access";
 import { t } from "./i18n";
 
 type Member = Parameters<typeof MemberList>[0]["members"][number];
+
+/** The rows of the dialog that are grants of a group, not people */
+const GRANT = "grant:";
+/** A suggested group carries its directory entry in its id: `group:<organization>:<id in the directory>` */
+export const GROUP = "group:";
+export const groupOfSuggestion = (m: Member): Group | null => {
+  if (!m.id.startsWith(GROUP)) { return null; }
+  const [organizationId, ...rest] = m.id.slice(GROUP.length).split(":");
+  const externalId = rest.join(":");
+  return organizationId && externalId ? { organizationId, externalId, name: m.name ?? externalId } : null;
+};
 
 export interface SharePanelProps {
   docId: string;
@@ -44,11 +57,11 @@ export function SharePanel({ docId, me, suggest, onLoaded, onClose }: SharePanel
 
   useEffect(() => { reload().then(onLoaded, () => {}); }, [reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const change = async (email: string, next: Role | null) => {
+  const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try {
-      await setAccess(docId, email, next);
+      await fn();
       await reload();
     } catch (err) {
       setError(`${t("error.change")} ${(err as Error).message}`);
@@ -56,6 +69,9 @@ export function SharePanel({ docId, me, suggest, onLoaded, onClose }: SharePanel
       setBusy(false);
     }
   };
+  const change = (email: string, next: Role | null) => act(() => setAccess(docId, email, next));
+  const isGrant = (m: Member) => m.id.startsWith(GRANT);
+  const grantIdOf = (m: Member) => m.id.slice(GRANT.length);
 
   if (!accesses) {
     return error ? <Alert severity="error">{error}</Alert> : <p>…</p>;
@@ -79,9 +95,22 @@ export function SharePanel({ docId, me, suggest, onLoaded, onClose }: SharePanel
     };
   });
 
+  // A group gives one line, whatever its number of members (G1); a group reads or edits, it owns nothing
+  const groupRoles = roles.filter((r) => r.value !== "owners");
+  const groups: Member[] = accesses.sources.filter((s) => s.kind === "group").map((s) => ({
+    id: `${GRANT}${s.id}`, name: s.name, isGroup: true, role: s.role, roles: groupRoles,
+    subtitle: t("group.members").replace("{n}", String(s.memberCount)),
+    canChangeRole: manages, canRemove: manages,
+  }));
+
   const add = async () => {
     for (const m of picked) {
-      if (m.email) { await change(m.email, role); }
+      const group = groupOfSuggestion(m);
+      if (group) {
+        await act(() => addGroup(docId, group, role === "owners" ? "editors" : role));
+      } else if (m.email) {
+        await change(m.email, role);
+      }
     }
     setPicked([]);
   };
@@ -105,12 +134,14 @@ export function SharePanel({ docId, me, suggest, onLoaded, onClose }: SharePanel
         />
       )}
       <MemberList
-        members={members}
+        members={[...groups, ...members]}
         roles={roles}
-        onRoleChange={(m, r) => { void change(m.email!, r as Role); }}
-        onRemove={(m) => { void change(m.email!, null); }}
+        onRoleChange={(m, r) => {
+          void (isGrant(m) ? act(() => setGroupRole(docId, grantIdOf(m), r as Role)) : change(m.email!, r as Role));
+        }}
+        onRemove={(m) => { void (isGrant(m) ? act(() => removeGroup(docId, grantIdOf(m))) : change(m.email!, null)); }}
       />
-      {accesses.sources.map((s) => (
+      {accesses.sources.filter((s) => s.kind === "shared_drive").map((s) => (
         <section key={s.id} aria-label={s.name}>
           <h3 style={{ margin: "8px 0", fontSize: 14 }}>{t(`source.${s.kind}`).replace("{name}", s.name)}</h3>
           <MemberList

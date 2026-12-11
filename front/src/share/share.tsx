@@ -6,11 +6,7 @@ import { fetchSession, signedInSdk } from "../platform";
 import { t } from "./i18n";
 import { Providers } from "./Providers";
 import { SharePanel } from "./SharePanel";
-
-interface ApiSuggestion {
-  type: string;
-  attributes: { fullname?: string; email?: { address: string; primary?: boolean }[] };
-}
+import { ApiSuggestion, toSuggestions } from "./suggestions";
 
 const root = createRoot(document.getElementById("root")!);
 const show = (node: React.ReactNode) =>
@@ -41,11 +37,7 @@ async function start() {
   }
   const suggest = async (text: string) => {
     const res = await sdk.fetchJSON<{ data: ApiSuggestion[] }>(`/contacts/suggest?q=${encodeURIComponent(text)}&limit=10`);
-    return res.data.flatMap((s) => {
-      const emails = s.attributes.email ?? [];
-      const email = emails.find((e) => e.primary)?.address ?? emails[0]?.address;
-      return s.type === "io.cozy.contacts" && email ? [{ id: email, email, name: s.attributes.fullname || email }] : [];
-    });
+    return toSuggestions(res.data, (n) => t("group.members").replace("{n}", String(n)));
   };
   let ended = false;
   show(<SharePanel

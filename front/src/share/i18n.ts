@@ -18,6 +18,7 @@ const WORDS: Record<string, Record<string, string>> = {
     "unavailable": "This document cannot be shared from here.",
     "source.shared_drive": "Members of {name}, changed in the shared drive",
     "source.group": "Group {name}",
+    "group.members": "{n} members",
   },
   fr: {
     "role.viewers": "Lecteur",
@@ -37,6 +38,7 @@ const WORDS: Record<string, Record<string, string>> = {
     "unavailable": "Ce document ne peut pas être partagé d'ici.",
     "source.shared_drive": "Membres de {name}, à changer dans le drive partagé",
     "source.group": "Groupe {name}",
+    "group.members": "{n} membres",
   },
 };
 
