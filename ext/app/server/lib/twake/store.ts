@@ -37,6 +37,12 @@ const TABLES = [
     at timestamptz NOT NULL,
     PRIMARY KEY (source_kind, source_id, email)
   )`,
+  // The copy a pointer copied in Drive stands for, made once per key (instance:fileId of the copied file)
+  `CREATE TABLE IF NOT EXISTS twake_copies (
+    copy_key varchar PRIMARY KEY,
+    doc_id varchar NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
   // A grant: the teams of a source posed in the roles of a document
   `CREATE TABLE IF NOT EXISTS twake_grants (
     id uuid PRIMARY KEY,

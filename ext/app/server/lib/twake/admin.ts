@@ -2,10 +2,12 @@ import { ApiError } from "app/common/ApiError";
 import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { QueryResult } from "app/gen-server/lib/homedb/Interfaces";
 import { expressWrap } from "app/server/lib/expressWrap";
+import { GristServer } from "app/server/lib/GristServer";
+import { copyDocument } from "app/server/lib/twake/copies";
 import { EVENT_TYPES, EventType, makeEvent } from "app/server/lib/twake/events";
 import {
   Change, changeMembers, grantById, grantEventOf, grantOf, GrantRow, grantsOf, inDrive, membersParam, membersReport,
-  poseGrant, removeGrant, teamMembersOf, teamPeople, throughTeams, writeMembers,
+  ownRoleOf, poseGrant, removeGrant, teamMembersOf, teamPeople, throughTeams, writeMembers,
 } from "app/server/lib/twake/grants";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
@@ -94,7 +96,7 @@ const GESTURES: Record<string, { field: GestureField, event: EventType }> = {
   restore: { field: "trash_at", event: EVENT_TYPES.documentRestored },
 };
 
-export function addAdminEndpoints(app: express.Express, admin: express.RequestHandler[],
+export function addAdminEndpoints(gristServer: GristServer, app: express.Express, admin: express.RequestHandler[],
   db: () => HomeDBManager, publisher: Publisher) {
 
   /**
@@ -256,14 +258,41 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
   });
 
   /**
-   * A copy of a pointer made in Drive. shortcut: Grist copies a document only
-   * with the credentials of whoever copies, which the service does not hold:
-   * the copy is not made, and the side service removes the copied pointer, which
-   * would open the original. Upgrade with a copy run on the doc worker.
+   * A copy of a pointer made in Drive (M5, M6): a new document in the Home
+   * workspace of whoever copied, owned by her, without the shares of the source.
+   * Made once per key: the key of a copy made before gives the same document.
+   * Grist reads the source with a permit for it alone, and imports it as her.
+   * 404 when the source is gone, 403 when she may not read it.
    */
-  app.post("/twake/documents/:docId/copies/", ...admin, (_req, res) => {
-    noDocument(res);
-  });
+  app.post("/twake/documents/:docId/copies/", ...admin, expressWrap(async (req, res) => {
+    const sourceId = req.params.docId;
+    const key = typeof req.body?.key === "string" && req.body.key ? req.body.key : null;
+    if (!key) { throw new ApiError("key is required", 400); }
+    const known: { doc_id: string }[] = await db().connection.query(
+      `SELECT doc_id FROM twake_copies WHERE copy_key = $1`, [key]);
+    if (known.length) { return res.json({ id: known[0].doc_id, created: false }); }
+    if (!await ownerIdOf(db(), sourceId)) { return noDocument(res); }
+    const instance = req.body.author_instance ?? req.body.owner_instance;
+    const copierId = typeof instance === "string" ?
+      await authorIdOf(db(), instance, req.body.author_email ?? req.body.owner_email) :
+      typeof req.body.sub === "string" ? await userIdOf(db(), req.body.sub) : null;
+    if (!copierId) { return res.status(404).json({ reason: "no_user" }); }
+    // A role of her own: the public link lets anyone read, it gives nobody a copy
+    const role = await ownRoleOf(db(), sourceId, copierId);
+    const source = role ? await db().getDoc({ urlId: sourceId, userId: copierId }).catch(() => null) : null;
+    if (!source || !role) { return res.status(403).json({ reason: "forbidden" }); }
+    const title = typeof req.body.title === "string" && req.body.title.trim() ? req.body.title.trim() : source.name;
+    const id = await copyDocument(gristServer, sourceId, copierId, role, title);
+    // Two deliveries of the same copy at once: the first one written stays, the other copy goes to the trash of Grist
+    const kept: { doc_id: string }[] = await db().connection.query(
+      `INSERT INTO twake_copies (copy_key, doc_id) VALUES ($1, $2) ON CONFLICT (copy_key) DO UPDATE SET copy_key = EXCLUDED.copy_key
+        RETURNING doc_id`, [key, id]).then((r: any) => Array.isArray(r[0]) ? r[0] : r);
+    if (kept[0]?.doc_id !== id) {
+      await db().softDeleteDocument({ urlId: id, userId: copierId });
+      return res.json({ id: kept[0].doc_id, created: false });
+    }
+    res.status(201).json({ id, created: true });
+  }));
 
   // Every person the Workplace knows, for the night pass
   app.get("/twake/users/", ...admin, expressWrap(async (_req, res) => {

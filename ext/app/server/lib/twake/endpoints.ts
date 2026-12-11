@@ -39,7 +39,7 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
   const admin = [requireAdminToken(process.env.TWAKE_ADMIN_TOKEN), express.json()];
   const db = () => gristServer.getHomeDBManager();
 
-  addAdminEndpoints(app, admin, db, publisher);
+  addAdminEndpoints(gristServer, app, admin, db, publisher);
 
   app.get("/twake/health", (_req, res) => {
     res.json({ ok: true });
