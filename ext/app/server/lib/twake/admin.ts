@@ -271,6 +271,64 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
   }));
 
   /**
+   * A pointer moved between a Drive and a shared drive, or between two drives:
+   * the document leaves the grant of the drive left and enters the one of the
+   * drive entered. Only an owner may do it, as it gives and takes accesses. In
+   * the drive of an organization nobody acts: the move is accepted when the
+   * document is in the drive it leaves, or already in the one it enters.
+   * shortcut: one date for every move of a document, where Docs keeps one per drive; a move delivered late after a
+   * newer one is refused even when it touches other drives. Upgrade when moves between three drives come in a row.
+   */
+  const moveGesture = async (req: express.Request, res: express.Response) => {
+    const docId = req.params.docId;
+    const asOf = asOfParam(req.body.as_of);
+    if (!await ownerIdOf(db(), docId)) { return noDocument(res); }
+    const left: string | undefined = typeof req.body.left === "string" && req.body.left ? req.body.left : undefined;
+    const arrived = req.body.arrived && typeof req.body.arrived.source_id === "string" ? req.body.arrived : undefined;
+    const instance = req.body.author_instance ?? req.body.owner_instance;
+    let authorId: number | null = null;
+    if (typeof instance === "string") {
+      authorId = await authorIdOf(db(), instance, req.body.author_email ?? req.body.owner_email);
+      if (!authorId) { return res.status(403).json({ reason: "unknown_author" }); }
+      const doc = await db().getDoc({ urlId: docId, userId: authorId, showAll: true }).catch(() => null);
+      if (doc?.access !== "owners") { return res.status(403).json({ reason: "forbidden" }); }
+    } else {
+      const held = new Set((await grantsOf(db().connection.manager, { docId, kind: "shared_drive" })).map((g) => g.source_id));
+      if (!(left && held.has(left)) && !(arrived && held.has(arrived.source_id))) {
+        // An older move that brought it in the drive it leaves may still come: the side service tries this one again
+        return res.status(403).json({ reason: left ? "unproven" : "forbidden" });
+      }
+    }
+    const done = await db().connection.transaction(async (m) => {
+      if (!await isNotStale(m, docId, "moved_at", asOf)) { return null; }
+      let posed: GrantRow | null = null;
+      let taken: GrantRow | null = null;
+      if (arrived) {
+        const result = await poseGrant(m, docId, {
+          source_kind: "shared_drive", source_id: arrived.source_id, organization_id: null, external_id: null,
+          owner_instance: arrived.owner_instance ?? null, name: arrived.name ?? null, role: "editor",
+        });
+        if (result.created) { posed = result.grant; }
+        // The members the stack read with the move; without them, those the teams of the drive already hold
+        if (Array.isArray(arrived.members) && arrived.members_as_of) {
+          await writeMembers(db(), m, "shared_drive", arrived.source_id, membersParam(arrived.members),
+            asOfParam(arrived.members_as_of));
+        }
+      }
+      if (left && left !== arrived?.source_id) {
+        taken = (await grantsOf(m, { docId, kind: "shared_drive", id: left }))[0] ?? null;
+        if (taken) { await removeGrant(m, taken); }
+      }
+      await keepDate(m, docId, "moved_at", asOf);
+      return { posed, taken };
+    });
+    if (!done) { return res.status(409).json({ reason: "stale" }); }
+    if (done.posed) { await publishGrant(EVENT_TYPES.grantCreated, done.posed); }
+    if (done.taken) { await publishGrant(EVENT_TYPES.grantDeleted, done.taken, await teamMembersOf(db(), done.taken)); }
+    res.json({});
+  };
+
+  /**
    * A gesture made on a pointer in Drive, done in the name of its author and
    * dated: 200 applied, 409 when an equal or newer one of the same kind was,
    * 403 when Grist refuses it to her or she is not known on her instance, 404
@@ -278,9 +336,7 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
    */
   app.post("/twake/documents/:docId/gestures/apply/", ...admin, expressWrap(async (req, res) => {
     const docId = req.params.docId;
-    // A move between drives gives or takes accesses through the groups of Grist, which come with lot 5: refused, the
-    // side service sends the pointer back where it was
-    if (req.body?.field === "move") { return res.status(403).json({ reason: "no_drive_grants_yet" }); }
+    if (req.body?.field === "move") { return moveGesture(req, res); }
     const gesture = GESTURES[req.body?.field];
     if (!gesture) { throw new ApiError("field: title, trash, restore or move", 400); }
     const asOf = asOfParam(req.body.as_of);

@@ -93,6 +93,11 @@ test("renamed in Drive: refused to an editor, as Grist leaves renaming to owners
   const older = await gesture({ field: "title", title: "Old", as_of: "2026-12-10T10:00:00Z", owner_instance: INSTANCE("alice") });
   assert.equal(older.status, 409);
   assert.equal((await entryOf("alice")).title, "Plan");
+  // As a member of a drive, the stack names her by the URL of her instance
+  const asMember = await gesture({ field: "title", title: "Plan B", as_of: "2026-12-10T10:00:02Z",
+    author_instance: `http://${INSTANCE("alice")}`, author_email: "alice@grist-drive.test" });
+  assert.equal(asMember.status, 200, JSON.stringify(asMember.body));
+  assert.equal((await entryOf("alice")).title, "Plan B");
 });
 
 test("trashed in Drive: refused to an editor, applied for the owner, then restored", async () => {
@@ -142,8 +147,38 @@ test("a change made in Grist dates its field: an older gesture from Drive, deliv
   assert.equal((await entryOf("alice")).title, "Renamed in Grist");
 });
 
-test("before lot 5, a move between drives is refused, and a copy is not made", async () => {
-  assert.equal((await gesture({ field: "move", as_of: "2026-12-10T11:00:00Z", owner_instance: INSTANCE("alice") })).status, 403);
+test("a copy is not made yet", async () => {
   const copy = await admin("POST", `/documents/${docId}/copies/`, { key: "i:f", sub: "alice", title: "C" });
   assert.deepEqual(copy, { status: 404, body: { reason: "no_document" } });
+});
+
+test("S1/S12/S11: moves between drives, by the owner only, dated", async () => {
+  const run = Date.now().toString(36);
+  const [one, two] = [`move-one-${run}`, `move-two-${run}`];
+  const ACME = "acme.example.net:4680";
+  const t = (s: number) => new Date(Date.UTC(2027, 0, 1, 0, 0, s)).toISOString();
+  const grantsOfDoc = async () => (await admin("GET", `/documents/${docId}/`)).body.grants.map((g: any) => g.source_id).sort();
+  // S11: an editor may not take the document into a drive
+  const byBob = await gesture({ field: "move", as_of: t(1), author_instance: INSTANCE("bob"), arrived: { source_id: one, owner_instance: ACME, name: "One" } });
+  assert.equal(byBob.status, 403);
+  // S1: the owner takes it in, with the members the stack read
+  const into = await gesture({
+    field: "move", as_of: t(2), owner_instance: INSTANCE("alice"),
+    arrived: { source_id: one, owner_instance: ACME, name: "One", members: [{ email: "bob@grist-drive.test", read_only: true }], members_as_of: t(2) },
+  });
+  assert.equal(into.status, 200);
+  assert.deepEqual(await grantsOfDoc(), [one]);
+  const created = await events.events((e) => e.type.endsWith("grant.created.v1") && e.data.source_id === one);
+  assert.ok(created.some((e) => e.type.endsWith("grant.created.v1") && e.data.source_id === one));
+  // S12: from one drive to another, in the drive of an organization, where nobody acts
+  const across = await gesture({ field: "move", as_of: t(3), left: one, arrived: { source_id: two, owner_instance: ACME, name: "Two" } });
+  assert.equal(across.status, 200);
+  assert.deepEqual(await grantsOfDoc(), [two]);
+  // Older than the last move: refused; nobody, from a drive it is not in: not proven
+  assert.equal((await gesture({ field: "move", as_of: t(2), owner_instance: INSTANCE("alice"), left: two })).status, 409);
+  const unproven = await gesture({ field: "move", as_of: t(4), left: one, arrived: { source_id: `other-${run}`, owner_instance: ACME } });
+  assert.deepEqual(unproven, { status: 403, body: { reason: "unproven" } });
+  // S3: back to the Drive of the owner
+  assert.equal((await gesture({ field: "move", as_of: t(5), owner_instance: INSTANCE("alice"), left: two })).status, 200);
+  assert.deepEqual(await grantsOfDoc(), []);
 });

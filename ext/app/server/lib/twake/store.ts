@@ -1,4 +1,5 @@
 import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
+import { bareInstance } from "app/server/lib/twake/events";
 
 import { EntityManager } from "typeorm";
 
@@ -113,7 +114,7 @@ export async function authorIdOf(db: HomeDBManager, instance: string, email?: st
   const rows: { id: number }[] = await db.connection.query(
     `SELECT u.id FROM users u JOIN logins l ON l.user_id = u.id
       WHERE lower(u.options::jsonb -> 'ssoExtraInfo' ->> 'workplaceFqdn') = lower($1)
-        AND ($2::text IS NULL OR l.email = lower($2))`, [instance, email ?? null]);
+        AND ($2::text IS NULL OR l.email = lower($2))`, [bareInstance(instance), email ?? null]);
   return rows.length === 1 ? rows[0].id : null;
 }
 

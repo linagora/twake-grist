@@ -14,6 +14,7 @@ export const EVENT_TYPES = {
   accessUpdated: "com.twake.grist.access.updated.v1",
   accessDeleted: "com.twake.grist.access.deleted.v1",
   grantCreated: "com.twake.grist.grant.created.v1",
+  grantUpdated: "com.twake.grist.grant.updated.v1",
   grantDeleted: "com.twake.grist.grant.deleted.v1",
 } as const;
 
@@ -114,10 +115,15 @@ export function accessChangesOfAudit(action: string, details: unknown): AccessCh
     .map((u: any) => ({ documentId, userId: u.id, access: u.access ?? null }));
 }
 
+/** An instance as Grist keeps it in workplaceFqdn: the stack names a member of a drive by the URL of her instance */
+export const bareInstance = (instance: string) =>
+  instance.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+
 /**
  * An instance is a host with an optional port, a folder id has no path or
  * query in it (the root of a Drive is "io.cozy.files.root-dir").
  */
+
 export function parsePlacement(instance: unknown, dirId: unknown): Placement | null {
   if (typeof instance !== "string" || typeof dirId !== "string") { return null; }
   if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(instance) || !/^[\w.-]{1,100}$/.test(dirId) || dirId.includes("..")) {

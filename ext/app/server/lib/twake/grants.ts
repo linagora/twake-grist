@@ -234,9 +234,14 @@ export async function grantsWithMembers(db: HomeDBManager, docId: string) {
         FROM twake_sources s JOIN group_users gu ON gu.group_id IN (s.team_write, s.team_read)
         JOIN users u ON u.id = gu.user_id JOIN logins l ON l.user_id = u.id
         WHERE s.source_kind = $1 AND s.source_id = $2 ORDER BY l.email`, [g.source_kind, g.source_id]);
+    // The members of a group of an organization are shown by their number: whoever reads the accesses of a
+    // document may be of another organization, and its directory is not hers to read
+    const isGroup = g.source_kind === "group";
     return {
       id: g.id, source_kind: g.source_kind, name: g.name,
-      members: rows.map((r) => ({
+      role: g.role === "reader" ? "viewers" : "editors",
+      member_count: rows.length,
+      members: isGroup ? [] : rows.map((r) => ({
         email: r.email, name: r.name || r.email,
         role: r.side === "write" && g.role !== "reader" ? "editors" : "viewers",
       })),

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  accessChangesOfAudit, changedAccessOf, documentEventOfAudit, EVENT_TYPES, makeEvent, parsePlacement,
+  accessChangesOfAudit, bareInstance, changedAccessOf, documentEventOfAudit, EVENT_TYPES, makeEvent, parsePlacement,
 } from "../../ext/app/server/lib/twake/events.ts";
 
 test("a rename gives document.updated, with the document as Docs names it", () => {
@@ -46,6 +46,12 @@ test("any access change, the inheritance included, names the document whose gran
   assert.equal(changedAccessOf("document.change_access", { document: { id: "d" }, access_changes: { max_inherited_access: "viewers" } }), "d");
   assert.equal(changedAccessOf("document.move", { current: { document: { id: "d" } } }), "d");
   assert.equal(changedAccessOf("document.rename", { document: { id: "d" } }), null);
+});
+
+test("an instance is named by its host, whether the stack gives it as a URL or not", () => {
+  assert.equal(bareInstance("http://Alice.g.example:4680"), "alice.g.example:4680");
+  assert.equal(bareInstance("https://alice.g.example/"), "alice.g.example");
+  assert.equal(bareInstance("alice.g.example:4680"), "alice.g.example:4680");
 });
 
 test("an event names its actor by sub", () => {
