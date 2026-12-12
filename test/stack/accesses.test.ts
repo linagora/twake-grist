@@ -28,6 +28,13 @@ test("P9: a viewer reads every access of the document, not only her own", async 
   assert.deepEqual(emails, ["alice@grist-drive.test", "erin@grist-drive.test"]);
 });
 
+test("the document named as in the address of Grist, by the start of its id, gives the same accesses", async () => {
+  const short = docId.slice(0, 12);
+  const [full, byUrl] = await Promise.all([read(erin), erin.request(`${GRIST}/twake-ui/api/documents/${short}/accesses`)]);
+  assert.equal(byUrl.status, 200);
+  assert.deepEqual(await byUrl.json(), await full.json());
+});
+
 test("only the people with an access are given, not the guests of the site", async () => {
   const users = (await (await read(erin)).json()).users;
   assert.ok(users.every((u: any) => u.access), JSON.stringify(users.map((u: any) => [u.email, u.access])));

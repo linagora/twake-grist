@@ -4,8 +4,9 @@ import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { I18n } from "twake-i18n";
 
+import { watchShareDialog } from "./gristShare";
 import { fetchSession, renewSession, signedInSdk } from "./platform";
-import { followWorkplace, languageOf, reloadOnce } from "./settings";
+import { followWorkplace, HIDDEN_PICKERS, languageOf, reloadOnce } from "./settings";
 
 // shortcut: a text logo drawn here, until the designers give the one of Grist next to that of Docs
 const APP = { slug: "gristng", name: "Grist", icon: "/twake-ui/static/icon.svg", textIcon: "/twake-ui/static/grist-text.svg" };
@@ -54,8 +55,10 @@ async function mount() {
     body { position: fixed !important; top: ${TWAKE_BAR_HEIGHT}; left: 0; right: 0; bottom: 0; margin: 0; }
     /* The root boxes of Grist take the height of the window: under the bar, that of the body */
     body > div:not(#twake-bar) { max-height: 100%; }
+    ${instance ? `${HIDDEN_PICKERS} { display: none !important; }` : ""}
   `;
   document.head.appendChild(style);
+  watchShareDialog(document);
   const host = document.createElement("div");
   host.id = "twake-bar";
   document.body.prepend(host);
