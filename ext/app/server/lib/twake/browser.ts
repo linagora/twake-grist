@@ -103,8 +103,9 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
    */
   app.get(`${BROWSER_PREFIX}/api/documents/:docId/accesses`, userId, expressWrap(async (req, res) => {
     if (!signedIn(db(), req)) { throw new ApiError("sign in first", 401); }
-    const docId = req.params.docId;
     const me = (req as RequestWithLogin).userId!;
+    // The address of a document in Grist names it by its urlId (the start of its id), which Grist resolves for her
+    const docId = (await db().getDoc({ urlId: req.params.docId, userId: me }).catch(() => null))?.id ?? req.params.docId;
     const ownerId = await ownerIdOf(db(), docId);
     if (!ownerId) { throw new ApiError("no such document", 404); }
     const scope = { urlId: docId, userId: ownerId };
