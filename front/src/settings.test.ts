@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { followWorkplace, languageOf, themeOf } from "./settings";
+import { followWorkplace, HIDDEN_PICKERS, languageOf, themeOf } from "./settings";
 
 /** A Grist answering from a small state, and the calls it got */
 function fakeGrist(state: { locale: string | null, prefs: any }) {
@@ -51,5 +51,26 @@ describe("Grist follows the settings of Workplace", () => {
   it("a language is its first part", () => {
     expect(languageOf("fr-FR")).toBe("fr");
     expect(languageOf("")).toBeNull();
+  });
+});
+
+describe("K7: the language and the theme are chosen in Workplace only", () => {
+  // The account page of Grist 1.7.23: the section of the theme and the language, then that of accessibility
+  const page = () => {
+    document.body.innerHTML = `
+      <div id="theme"><div class="title">Theme</div>
+        <div class="test-theme-config-container"></div>
+        <div class="sub">Language</div><div class="row test-account-page-language"></div>
+      </div>
+      <div id="a11y"><div class="test-accessibility-modal-high-contrast-theme-button"></div><input id="reader"></div>`;
+  };
+
+  it("hides the section of Grist where they are chosen, and its high contrast theme", () => {
+    page();
+    const hidden = (id: string) => document.querySelector(id)!.matches(HIDDEN_PICKERS);
+    expect(hidden("#theme")).toBe(true);
+    expect(hidden(".test-accessibility-modal-high-contrast-theme-button")).toBe(true);
+    expect(hidden("#a11y")).toBe(false);
+    expect(hidden("#reader")).toBe(false);
   });
 });
