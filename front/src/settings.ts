@@ -23,6 +23,16 @@ export function themeOf(scheme: unknown): ThemePrefs {
 const sameTheme = (a: Partial<ThemePrefs> | undefined, b: ThemePrefs) =>
   !!a && a.appearance === b.appearance && a.syncWithOS === b.syncWithOS && a.colors?.light === b.colors.light;
 
+/**
+ * As in Docs, the language and the theme are chosen in Workplace, so Grist does not show where it chooses them (a
+ * choice made there would be undone at the next load). shortcut: the test ids of Grist 1.7.23, checked on each upgrade.
+ */
+export const HIDDEN_PICKERS = [
+  ":has(> .test-theme-config-container)",
+  ":has(> .test-account-page-language)",
+  ".test-accessibility-modal-high-contrast-theme-button",
+].join(", ");
+
 /** The language of Grist from the one of Workplace: "fr-FR" and "fr" are the same language */
 export const languageOf = (locale: unknown) => (typeof locale === "string" && locale ? locale.split(/[-_]/)[0] : null);
 
