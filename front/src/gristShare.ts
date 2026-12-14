@@ -4,22 +4,39 @@
  * organization are shown under them, read only, as in the share dialog of
  * Drive: they change in the drive or in the directory.
  *
- * shortcut: the dialog is found by the test ids of Grist 1.7.23 (`test-um-members`), checked on each upgrade; it is
- * completed on the page of a document only, not when opened from the list of documents (no document in the URL).
+ * shortcut: the dialog is found by the test ids of Grist 1.7.23 (`test-um-members`), and what it is open for by the
+ * route of the accesses it reads; both checked on each upgrade.
  */
 import { type Accesses, loadAccesses } from "./share/access";
 import { t } from "./share/i18n";
 
-const NOT_A_DOCUMENT = new Set(["ws", "p", "welcome", "account", "admin", "billing", "forms"]);
+const ACCESS_REQUEST = /\/api\/(docs|workspaces|orgs)\/([^/?#]+)\/access(?:[?#]|$)/;
 
-/** The document a page of Grist shows: `/o/<site>/<doc>/…` or `/doc/<doc>` */
-export function docIdOfPath(path: string): string | null {
-  const parts = path.split("/").filter(Boolean);
-  const rest = parts[0] === "o" ? parts.slice(2) : parts;
-  const id = rest[0] === "doc" ? rest[1] : rest[0];
-  if (!id || NOT_A_DOCUMENT.has(id) || (rest[0] !== "doc" && parts[0] !== "o")) { return null; }
-  return /^[\w-]{8,}$/.test(id) ? id : null;
+/**
+ * The document the dialog is open for: Grist reads the accesses of what it shares when it opens it, a document, a
+ * workspace or a site. The last of those reads tells, on the page of a document as in the list of documents.
+ */
+export function docIdOfAccessRequests(entries: { name: string }[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const match = ACCESS_REQUEST.exec(new URL(entries[i].name, "http://x").pathname);
+    if (match) { return match[1] === "docs" ? decodeURIComponent(match[2]) : null; }
+  }
+  return null;
 }
+
+/** The last read of accesses of the page, followed as it goes: the buffer of the browser drops entries once full */
+let lastAccessRead: { name: string }[] = [];
+const followAccessReads = (onRead: () => void) => {
+  if (typeof PerformanceObserver === "undefined") { return; }
+  new PerformanceObserver((list) => {
+    const reads = list.getEntries().filter((e) => ACCESS_REQUEST.test(new URL(e.name, "http://x").pathname));
+    if (reads.length) {
+      lastAccessRead = [reads[reads.length - 1]];
+      onRead();
+    }
+  }).observe({ type: "resource", buffered: true });
+};
+const fromRequests = () => docIdOfAccessRequests(lastAccessRead);
 
 const el = (doc: Document, tag: string, style: string, text?: string) => {
   const node = doc.createElement(tag);
@@ -60,7 +77,7 @@ export function renderSources(doc: Document, accesses: Accesses): HTMLElement {
  * Watches the page for the share dialog of Grist and adds the block under its members, once per dialog. Returns
  * the function that stops watching.
  */
-export function watchShareDialog(doc: Document, docIdOf: () => string | null = () => docIdOfPath(location.pathname),
+export function watchShareDialog(doc: Document, docIdOf: () => string | null = fromRequests,
   load: (docId: string) => Promise<Accesses> = loadAccesses) {
   const done = new WeakSet<Element>();
   const decorate = () => {
@@ -75,6 +92,7 @@ export function watchShareDialog(doc: Document, docIdOf: () => string | null = (
   };
   const observer = new MutationObserver(decorate);
   observer.observe(doc.body, { childList: true, subtree: true });
+  if (docIdOf === fromRequests) { followAccessReads(decorate); }
   decorate();
   return () => observer.disconnect();
 }

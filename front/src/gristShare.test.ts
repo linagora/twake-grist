@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Accesses } from "./share/access";
-import { docIdOfPath, renderSources, watchShareDialog } from "./gristShare";
+import { docIdOfAccessRequests, renderSources, watchShareDialog } from "./gristShare";
 
 const accesses: Accesses = {
   people: [],
@@ -15,17 +15,18 @@ const accesses: Accesses = {
   ],
 };
 
-describe("the document of a page of Grist", () => {
-  it("is the first part of the path after the site, or after /doc/", () => {
-    expect(docIdOfPath("/o/docs/fqLB4QzeyW3QHNHnwCEPK2/Budget")).toBe("fqLB4QzeyW3QHNHnwCEPK2");
-    expect(docIdOfPath("/o/docs/fqLB4QzeyW3QHNHnwCEPK2/Budget/p/2")).toBe("fqLB4QzeyW3QHNHnwCEPK2");
-    expect(docIdOfPath("/doc/fqLB4QzeyW3QHNHnwCEPK2")).toBe("fqLB4QzeyW3QHNHnwCEPK2");
+describe("the document the share dialog of Grist is open for", () => {
+  const entry = (path: string) => ({ name: `http://grist.example${path}` });
+
+  it("is the one whose accesses Grist read last, from the list of documents too", () => {
+    expect(docIdOfAccessRequests([entry("/o/docs/api/docs/AAAAAAAAAAAA/access"), entry("/api/docs/BBBBBBBBBBBB/access")]))
+      .toBe("BBBBBBBBBBBB");
   });
 
-  it("is none on the pages that are not a document", () => {
-    for (const path of ["/", "/o/docs/", "/o/docs/ws/3/", "/o/docs/p/trash", "/account", "/o/docs/welcome/teams"]) {
-      expect(docIdOfPath(path)).toBeNull();
-    }
+  it("is none when the dialog is open for a workspace or a site", () => {
+    expect(docIdOfAccessRequests([entry("/api/docs/AAAAAAAAAAAA/access"), entry("/api/workspaces/3/access")])).toBeNull();
+    expect(docIdOfAccessRequests([entry("/api/orgs/2/access")])).toBeNull();
+    expect(docIdOfAccessRequests([entry("/api/docs/AAAAAAAAAAAA/tables")])).toBeNull();
   });
 });
 
