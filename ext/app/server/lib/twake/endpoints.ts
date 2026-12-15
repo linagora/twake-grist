@@ -3,10 +3,12 @@ import { RequestWithLogin } from "app/server/lib/Authorizer";
 import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import log from "app/server/lib/log";
+import { addAdminEndpoints } from "app/server/lib/twake/admin";
 import { makeEvent, EVENT_TYPES, parsePlacement } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
+import { keepCreationProof } from "app/server/lib/twake/store";
 
-import { randomUUID, timingSafeEqual } from "crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "crypto";
 import * as express from "express";
 
 const NEW_DOCUMENT_NAME = "Untitled document";
@@ -42,6 +44,8 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
   const admin = [requireAdminToken(process.env.TWAKE_ADMIN_TOKEN), express.json()];
   const userId = gristServer.getUserIdMiddleware();
   const db = () => gristServer.getHomeDBManager();
+
+  addAdminEndpoints(app, admin, db, publisher);
 
   app.get("/twake/health", (_req, res) => {
     res.json({ ok: true });
@@ -81,9 +85,13 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
     const home = workspaces.find((ws) => !ws.removedAt);
     if (!home) { throw new ApiError("no workspace in the personal site", 403); }
     const doc = db().unwrapQueryResult(await db().addDocument(scope, home.id, { name: NEW_DOCUMENT_NAME }));
+    // The proof that this creation asked for a pointer in that folder: the grant of a shared drive takes it
+    const proof = randomBytes(32).toString("base64url");
+    await keepCreationProof(db(), doc.id, proof);
+    const creator = user.options?.ssoExtraInfo?.sub;
     await publisher.publish(makeEvent(EVENT_TYPES.documentCreated,
-      { document_id: doc.id, actor: { email: user.loginEmail! }, placement },
-      { id: randomUUID(), now: new Date() }))
+      { id: doc.id, title: doc.name, ...(creator ? { creator } : {}), placement: { ...placement, proof } },
+      { id: randomUUID(), now: new Date(), actor: creator }))
       .catch((err) => log.warn(`twake: created event of ${doc.id} not published: ${err.message}`));
     res.redirect(await gristServer.getResourceUrl(doc));
   }));
