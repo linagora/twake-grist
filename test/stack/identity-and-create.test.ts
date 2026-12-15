@@ -39,13 +39,16 @@ test("Create > Grist in a folder of Drive opens a new document and says where it
   const created = (await events.events((e) => e.data?.placement)).find((e) => e.data?.placement);
   assert.ok(created, "no document.created with a placement");
   assert.equal(created.type, "com.twake.grist.document.created.v1");
-  assert.deepEqual(created.data.placement, { instance: INSTANCE("alice"), dir_id: "dir-of-alice" });
-  assert.equal(created.data.actor.email, "alice@grist-drive.test");
+  const { proof, ...placement } = created.data.placement;
+  assert.deepEqual(placement, { instance: INSTANCE("alice"), dir_id: "dir-of-alice" });
+  assert.ok(proof.length >= 40, "a creation proof");
+  assert.equal(created.data.creator, "alice");
+  assert.equal(created.twakeactor, "alice");
   // The pointer carries the id of the document: it opens the document, with or without the site in the path
-  for (const path of [`/o/docs/${created.data.document_id}`, `/doc/${created.data.document_id}`]) {
+  for (const path of [`/o/docs/${created.data.id}`, `/doc/${created.data.id}`]) {
     const { res } = await alice.go(`${GRIST}${path}`);
     assert.equal(res.status, 200, `${path} gave ${res.status}`);
-    assert.match(await res.text(), new RegExp(created.data.document_id.slice(0, 12)), path);
+    assert.match(await res.text(), new RegExp(created.data.id.slice(0, 12)), path);
   }
 });
 
