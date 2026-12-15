@@ -11,6 +11,9 @@ if [[ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$GRIST_CORE_SHA" ]]; the
   git -C "$SRC" fetch -q --depth 1 https://github.com/gristlabs/grist-core "$GRIST_CORE_SHA"
   git -C "$SRC" checkout -q FETCH_HEAD
 fi
+# The front of the extension goes in ext/assets, which the image keeps
+(cd front && npm ci --no-audit --no-fund && npx vite build --config vite.bar.config.ts)
+cp manifest/icon.svg ext/assets/icon.svg
 docker buildx build --load -t "twake-grist:${1:-dev}" \
   --build-arg GRIST_BUILD_CHANNEL=release \
   --build-arg GRIST_BUILD_COMMIT="${GRIST_CORE_SHA:0:7}" \
