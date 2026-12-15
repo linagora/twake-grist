@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+
+import { ADMIN, Browser, createFromDrive, GRIST, INSTANCE } from "./helpers.ts";
+import { listen } from "./rabbit.ts";
+
+const DRIVE = `drive-${Date.now().toString(36)}`;
+const ACME = INSTANCE("acme");
+const alice = new Browser();
+const frank = new Browser();
+const gina = new Browser();
+let events: Awaited<ReturnType<typeof listen>>;
+let docId: string;
+let grantId: string;
+
+const admin = async (method: string, path: string, body?: unknown) => {
+  const res = await fetch(`${GRIST}/twake${path}`, {
+    method, headers: { ...ADMIN, "content-type": "application/json" }, body: body && JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+};
+const reads = async (who: Browser) => (await who.request(`${GRIST}/o/docs/api/docs/${docId}`,
+  { headers: { origin: GRIST, "x-requested-with": "XMLHttpRequest" } })).status;
+const entry = async (sub: string) => (await admin("POST", "/entry-points/", { people: [sub], within: docId }))
+  .body.results[sub].entry_points[0];
+const members = (...m: [string, boolean][]) => m.map(([uid, ro]) => ({ email: `${uid}@grist-drive.test`, sub: uid, read_only: ro }));
+
+before(async () => {
+  events = await listen("grants");
+  await frank.login(`${GRIST}/`, "frank");
+  await gina.login(`${GRIST}/`, "gina");
+  docId = (await createFromDrive(alice, "alice", "grants")).body!.id;
+});
+after(() => events.close());
+
+test("C2/S1: a pointer created in a shared drive poses the grant of the drive, once", async () => {
+  const proof = (await events.events((e) => e.data?.id === docId && e.data?.placement)).find((e) => e.data?.placement)
+    .data.placement.proof;
+  const posed = await admin("POST", `/documents/${docId}/grants/`, {
+    creation_proof: proof, source_kind: "shared_drive", source_id: DRIVE, name: "Équipe", owner_instance: ACME,
+    role: "editor", as_of: new Date().toISOString(),
+  });
+  assert.equal(posed.status, 201);
+  grantId = posed.body.id;
+  assert.equal(posed.body.source_id, DRIVE);
+  const created = (await events.events((e) => e.type.endsWith("grant.created.v1") && e.data.grant_id === grantId))
+    .find((e) => e.type.endsWith("grant.created.v1") && e.data.grant_id === grantId);
+  assert.equal(created?.data.document_id, docId);
+  assert.deepEqual((await admin("GET", `/grants/?source_kind=shared_drive&source_id=${DRIVE}`)).body.results.map((g: any) => g.id), [grantId]);
+});
+
+test("S4/S6: the members of the drive get the document, a read-only member as a viewer, through the drive", async () => {
+  assert.equal(await reads(frank), 403);
+  const put = await admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: DRIVE, members: members(["frank", false], ["gina", true]), as_of: "2026-12-10T12:00:00Z",
+  });
+  assert.equal(put.status, 200);
+  const report = put.body.documents[0];
+  assert.equal(report.document_id, docId);
+  assert.deepEqual(report.changed.map((p: any) => `${p.sub}:${p.role}`).sort(), ["frank:editor", "gina:reader"]);
+  assert.equal(await reads(frank), 200);
+  assert.equal(await reads(gina), 200);
+  assert.deepEqual(await entry("frank"), { id: docId, title: "Untitled document", role: "editor", deleted: false, in_drive: true });
+  const info = (await admin("GET", `/documents/${docId}/`)).body;
+  assert.ok(info.accessors.some((a: any) => a.sub === "frank" && a.role === "editor" && a.managed));
+  assert.deepEqual(info.grants.map((g: any) => g.id), [grantId]);
+});
+
+test("an older list changes nothing; on the route of the grant it is refused", async () => {
+  const older = await admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: DRIVE, members: [], as_of: "2026-12-10T11:00:00Z",
+  });
+  assert.deepEqual(older.body, { documents: [] });
+  assert.equal(await reads(frank), 200);
+  const refused = await admin("PUT", `/grants/${grantId}/members/`, { members: [], as_of: "2026-12-10T11:00:00Z" });
+  assert.equal(refused.status, 409);
+});
+
+test("a source is a shared drive or a group with an id, a grant is named by its id", async () => {
+  for (const source of [{}, { source_kind: "team", source_id: DRIVE }, { source_kind: "shared_drive", source_id: " " }]) {
+    assert.equal((await admin("POST", "/grants/members/", { ...source, add: [], remove: [] })).status, 400, JSON.stringify(source));
+  }
+  assert.equal((await admin("GET", `/grants/${grantId}/`)).body.id, grantId);
+  assert.equal((await admin("GET", "/grants/not-a-uuid/")).status, 404);
+});
+
+test("the shares the owner changes in Grist, and the inheritance she limits, leave the members of the drive alone", async () => {
+  const patch = async (delta: unknown) => (await alice.request(`${GRIST}/o/docs/api/docs/${docId}/access`, {
+    method: "PATCH", headers: { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" },
+    body: JSON.stringify({ delta }),
+  })).status;
+  assert.equal(await patch({ users: { "erin@grist-drive.test": "viewers" } }), 200);
+  assert.equal(await reads(frank), 200);
+  assert.equal(await reads(gina), 200);
+  // Grist drops the teams with the inheritance, or when the document moves; its audit logger, called right after,
+  // ties them back
+  const readsSoon = async (who: Browser) => {
+    let status = 0;
+    for (let i = 0; i < 20 && status !== 200; i++) {
+      status = await reads(who);
+      if (status !== 200) { await new Promise((r) => setTimeout(r, 250)); }
+    }
+    return status;
+  };
+  assert.equal(await patch({ maxInheritedRole: "viewers" }), 200);
+  assert.equal(await readsSoon(frank), 200);
+  assert.equal(await patch({ maxInheritedRole: "owners", users: { "erin@grist-drive.test": null } }), 200);
+  assert.equal(await readsSoon(gina), 200);
+  const h = { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" };
+  const ws = await (await alice.request(`${GRIST}/o/docs/api/orgs/current/workspaces`,
+    { method: "POST", headers: h, body: JSON.stringify({ name: `Moved ${Date.now()}` }) })).json();
+  assert.equal((await alice.request(`${GRIST}/o/docs/api/docs/${docId}/move`,
+    { method: "PATCH", headers: h, body: JSON.stringify({ workspace: ws }) })).status, 200);
+  assert.equal(await readsSoon(frank), 200);
+  assert.equal(await readsSoon(gina), 200);
+});
+
+test("S5: a member leaves the drive and loses the document; a removal older than her row changes nothing", async () => {
+  const stale = await admin("POST", "/grants/members/", {
+    source_kind: "shared_drive", source_id: DRIVE, add: [], remove: members(["frank", false]), at: "2026-12-10T11:30:00Z",
+  });
+  assert.equal(stale.status, 200);
+  assert.equal(await reads(frank), 200);
+  const removed = await admin("POST", "/grants/members/", {
+    source_kind: "shared_drive", source_id: DRIVE, add: [], remove: members(["frank", false]), at: "2026-12-10T13:00:00Z",
+  });
+  assert.deepEqual(removed.body.documents[0].removed.map((p: any) => p.sub), ["frank"]);
+  assert.equal(await reads(frank), 403);
+  assert.equal(await entry("frank"), undefined);
+});
+
+test("S3: the grant taken back, the members lose the document; the event names them", async () => {
+  assert.equal((await admin("DELETE", `/documents/${docId}/grants/${grantId}/`)).status, 204);
+  assert.equal(await reads(gina), 403);
+  const deleted = (await events.events((e) => e.type.endsWith("grant.deleted.v1") && e.data.grant_id === grantId))
+    .find((e) => e.type.endsWith("grant.deleted.v1") && e.data.grant_id === grantId);
+  assert.deepEqual(deleted?.data.members.map((p: any) => p.sub), ["gina"]);
+  assert.deepEqual((await admin("GET", `/grants/?source_kind=shared_drive&source_id=${DRIVE}`)).body.results, []);
+});
+
+test("a document still in a drive is deleted for good by its owner", async () => {
+  const other = (await createFromDrive(alice, "alice", "grants-delete")).body!.id;
+  const proof = (await events.events((e) => e.data?.id === other && e.data?.placement)).find((e) => e.data?.placement)
+    .data.placement.proof;
+  const drive = `${DRIVE}-delete`;
+  assert.equal((await admin("POST", `/documents/${other}/grants/`, {
+    creation_proof: proof, source_kind: "shared_drive", source_id: drive, name: "Équipe", owner_instance: ACME,
+    role: "editor", as_of: new Date().toISOString(),
+  })).status, 201);
+  assert.equal((await admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: drive, members: members(["frank", false]), as_of: new Date().toISOString(),
+  })).status, 200);
+  const del = await alice.request(`${GRIST}/o/docs/api/docs/${other}`,
+    { method: "DELETE", headers: { origin: GRIST, "x-requested-with": "XMLHttpRequest" } });
+  assert.equal(del.status, 200);
+  assert.equal((await admin("GET", `/documents/${other}/`)).status, 404);
+  // The drive no longer names it, and its members still change
+  let left: unknown[] = [{}];
+  for (let i = 0; i < 20 && left.length; i++) {
+    left = (await admin("GET", `/grants/?source_kind=shared_drive&source_id=${drive}`)).body.results;
+    if (left.length) { await new Promise((r) => setTimeout(r, 250)); }
+  }
+  assert.deepEqual(left, []);
+  assert.equal((await admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: drive, members: [], as_of: new Date().toISOString(),
+  })).status, 200);
+});
