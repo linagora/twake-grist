@@ -7,10 +7,12 @@ import log from "app/server/lib/log";
 import { trustOrigin } from "app/server/lib/requestUtils";
 import { EVENT_TYPES, makeEvent, parsePlacement } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
+import { sessionReply } from "app/server/lib/twake/session";
 import { homeWorkspace, keepCreationProof } from "app/server/lib/twake/store";
 
 import { randomBytes, randomUUID } from "crypto";
 import * as express from "express";
+import * as path from "path";
 
 /**
  * The routes the browser reaches, under /twake-ui/: the routes of the side
@@ -45,9 +47,24 @@ function signedIn(db: HomeDBManager, req: express.Request) {
   return Boolean(mreq.userId && mreq.userId !== db.getAnonymousUserId());
 }
 
+/** The front of the extension (the Twake bar, the share page), built into ext/assets of the image */
+const ASSETS = path.join(process.cwd(), "ext", "assets");
+
 export function addBrowserEndpoints(gristServer: GristServer, app: express.Express, publisher: Publisher) {
   const userId = gristServer.getUserIdMiddleware();
   const db = () => gristServer.getHomeDBManager();
+
+  app.use(`${BROWSER_PREFIX}/static`, express.static(ASSETS, { fallthrough: false, maxAge: "1h" }));
+
+  // The id token of the SSO and the Workplace of the person, for the Twake bar and the share page
+  app.get(`${BROWSER_PREFIX}/api/session`, userId, expressWrap(async (req, res) => {
+    // It carries the token of the person: no cache keeps it
+    res.set("Cache-Control", "no-store");
+    if (!signedIn(db(), req)) { return res.status(401).json({ refresh: true }); }
+    const mreq = req as RequestWithLogin;
+    const reply = sessionReply(mreq.session?.oidc?.idToken, mreq.user?.options?.ssoExtraInfo, Date.now() / 1000);
+    res.status(reply.status).json(reply.body);
+  }));
 
   app.get(`${BROWSER_PREFIX}/new`, userId, expressWrap(async (req, res) => {
     if (!signedIn(db(), req)) {
