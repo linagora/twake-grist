@@ -106,3 +106,9 @@ export const setGroupRole = (docId: string, grantId: string, role: Role, fetchIm
   call(fetchImpl, "PATCH", grantsUrl(docId, grantId), { role });
 export const removeGroup = (docId: string, grantId: string, fetchImpl: typeof fetch = fetch) =>
   call(fetchImpl, "DELETE", grantsUrl(docId, grantId));
+
+/** How many people a group of the organization holds, as the directory counts them */
+export const memberCount = async (organizationId: string, externalId: string, fetchImpl: typeof fetch = fetch) =>
+  (await call(fetchImpl, "GET",
+    `/twake-ui/api/groups/${encodeURIComponent(organizationId)}/${encodeURIComponent(externalId)}/member-count`) as
+    { member_count: number }).member_count;

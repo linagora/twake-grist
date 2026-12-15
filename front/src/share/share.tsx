@@ -6,7 +6,8 @@ import { fetchSession, signedInSdk } from "../platform";
 import { t } from "./i18n";
 import { Providers } from "./Providers";
 import { SharePanel } from "./SharePanel";
-import { ApiSuggestion, toSuggestions } from "./suggestions";
+import { memberCount } from "./access";
+import { ApiSuggestion, toSuggestions, withDirectoryCounts } from "./suggestions";
 
 const root = createRoot(document.getElementById("root")!);
 const show = (node: React.ReactNode) =>
@@ -35,9 +36,10 @@ async function start() {
     show(<p>{t("unavailable")}</p>);
     return;
   }
+  const membersLabel = (n: number) => t("group.members").replace("{n}", String(n));
   const suggest = async (text: string) => {
     const res = await sdk.fetchJSON<{ data: ApiSuggestion[] }>(`/contacts/suggest?q=${encodeURIComponent(text)}&limit=10`);
-    return toSuggestions(res.data, (n) => t("group.members").replace("{n}", String(n)));
+    return withDirectoryCounts(toSuggestions(res.data, membersLabel), memberCount, membersLabel);
   };
   let ended = false;
   show(<SharePanel
