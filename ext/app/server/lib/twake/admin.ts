@@ -3,6 +3,10 @@ import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { QueryResult } from "app/gen-server/lib/homedb/Interfaces";
 import { expressWrap } from "app/server/lib/expressWrap";
 import { EVENT_TYPES, EventType, makeEvent } from "app/server/lib/twake/events";
+import {
+  Change, changeMembers, grantById, grantEventOf, grantOf, GrantRow, grantsOf, inDrive, membersParam, membersReport,
+  poseGrant, removeGrant, teamMembersOf, teamPeople, throughTeams, writeMembers,
+} from "app/server/lib/twake/grants";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
 import {
@@ -31,6 +35,7 @@ interface EntryPoint {
 /** The documents a person reaches, from her personal site and from those of the people who share with her. */
 async function entryPointsOf(db: HomeDBManager, userId: number): Promise<EntryPoint[]> {
   const workspaces = db.unwrapQueryResult(await db.getOrgWorkspaces({ userId, showAll: true }, 0));
+  const throughDrive = await inDrive(db, userId);
   const found = new Map<string, EntryPoint>();
   for (const ws of workspaces) {
     if (ws.isSupportWorkspace) { continue; }
@@ -38,8 +43,25 @@ async function entryPointsOf(db: HomeDBManager, userId: number): Promise<EntryPo
       const role = roleOf(doc.access);
       if (!role || doc.trunkId) { continue; }
       found.set(doc.id, {
-        id: doc.id, title: doc.name, role, deleted: Boolean(doc.removedAt || ws.removedAt), in_drive: false,
+        id: doc.id, title: doc.name, role, deleted: Boolean(doc.removedAt || ws.removedAt),
+        in_drive: throughDrive.has(doc.id),
       });
+    }
+  }
+  // Grist lists the personal site of someone else only to its guests: a person who reaches a document through a
+  // team alone is not one. Those documents are read one by one, with her rights
+  for (const docId of await throughTeams(db, userId)) {
+    if (found.has(docId)) { continue; }
+    try {
+      const doc = await db.getDoc({ urlId: docId, userId, showAll: true });
+      const role = roleOf(doc.access);
+      if (!role) { continue; }
+      found.set(doc.id, {
+        id: doc.id, title: doc.name, role, deleted: Boolean(doc.removedAt || doc.workspace?.removedAt),
+        in_drive: throughDrive.has(doc.id),
+      });
+    } catch {
+      // No access after all (a team taken back meanwhile): not an entry point
     }
   }
   return [...found.values()];
@@ -115,12 +137,19 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
     const doc = await db().getDoc(scope);
     const access = db().unwrapQueryResult(
       await db().getDocAccess(scope, { flatten: true, excludeUsersWithoutAccess: true }));
-    const people = await peopleByIds(db(), access.users.map((u) => u.id));
-    const accessors: (Person & { role: string })[] = access.users.flatMap((u) => {
-      const role = roleOf(u.access);
-      const person = people.get(u.id);
-      return role && person ? [{ ...person, role }] : [];
+    // Grist lists the people with a role of their own; those who have it through a team are read apart
+    const teams = await teamPeople(db(), docId);
+    const roles = new Map<number, string>();
+    const rank: Record<string, number> = { reader: 1, editor: 2, owner: 3 };
+    for (const u of access.users) { const r = roleOf(u.access); if (r) { roles.set(u.id, r); } }
+    for (const [id, r] of teams) { if (!roles.has(id) || rank[r] > rank[roles.get(id)!]) { roles.set(id, r); } }
+    const people = await peopleByIds(db(), [...roles.keys()]);
+    const accessors: (Person & { role: string, managed?: boolean })[] = [...roles].flatMap(([id, role]) => {
+      const person = people.get(id);
+      return person ? [{ ...person, role, ...(teams.has(id) && !access.users.some((u) => u.id === id && u.access)
+        ? { managed: true } : {}) }] : [];
     });
+    const grants = (await grantsOf(db().connection.manager, { docId })).map(grantOf);
     res.json({
       id: doc.id,
       title: doc.name,
@@ -130,14 +159,17 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
       owners: accessors.filter((a) => a.role === "owner"),
       accessors,
       tree_accessors: accessors,
-      grants: [],
+      grants,
     });
   }));
 
+  const publishGrant = (type: EventType, g: GrantRow, members?: Person[]) => publisher.publish(makeEvent(type,
+    { ...grantEventOf(g), ...(members ? { members } : {}) } as any, { id: randomUUID(), now: new Date() }));
+
   /**
    * The pointer a creation from Drive asked for was written: its proof is used
-   * up. The grant of a shared drive that would come with it is not made yet
-   * (the groups of Grist, lot 5): 409, which the side service takes as an end.
+   * up. When the pointer landed in a shared drive, the grant of that drive is
+   * posed: its members get the document through the teams of the drive.
    */
   app.post("/twake/documents/:docId/grants/", ...admin, expressWrap(async (req, res) => {
     const docId = req.params.docId;
@@ -146,14 +178,79 @@ export function addAdminEndpoints(app: express.Express, admin: express.RequestHa
     if (typeof proof !== "string" || !await useCreationProof(db(), docId, proof)) {
       return res.status(403).json({ reason: "no_proof" });
     }
-    if (req.body.source_kind) { return res.status(409).json({ reason: "no_drive_grants_yet" }); }
-    res.status(201).json({});
+    if (!req.body.source_id) { return res.json({ applied: true }); }
+    const role = req.body.role ?? "editor";
+    if (role !== "reader" && role !== "editor") { throw new ApiError("role is reader or editor", 400); }
+    const { grant, created } = await db().connection.transaction((m) => poseGrant(m, docId, {
+      source_kind: "shared_drive", source_id: String(req.body.source_id), organization_id: null, external_id: null,
+      owner_instance: req.body.owner_instance ?? null, name: req.body.name ?? null, role,
+    }));
+    if (created) { await publishGrant(EVENT_TYPES.grantCreated, grant); }
+    res.status(created ? 201 : 200).json(grantOf(grant));
   }));
 
-  // Grist has no grants yet (lot 5): every source has none, and there is nothing to recompute
-  app.get("/twake/grants/", ...admin, (_req, res) => { res.json({ results: [], next: null }); });
-  app.put("/twake/grants/members/", ...admin, (_req, res) => { res.json({ documents: [] }); });
-  app.post("/twake/grants/members/", ...admin, (_req, res) => { res.json({ documents: [] }); });
+  app.delete("/twake/documents/:docId/grants/:grantId/", ...admin, expressWrap(async (req, res) => {
+    const found = (await grantsOf(db().connection.manager, { docId: req.params.docId }))
+      .find((g) => g.id === req.params.grantId);
+    if (!found) { return res.status(404).json({ reason: "no_grant" }); }
+    // The event names the members read before the removal: they are the ones whose pointers change
+    const members = await teamMembersOf(db(), found);
+    await db().connection.transaction((m) => removeGrant(m, found));
+    await publishGrant(EVENT_TYPES.grantDeleted, found, members);
+    res.status(204).end();
+  }));
+
+  app.get("/twake/grants/", ...admin, expressWrap(async (req, res) => {
+    const kind = typeof req.query.source_kind === "string" ? req.query.source_kind : undefined;
+    const id = typeof req.query.source_id === "string" ? req.query.source_id : undefined;
+    res.json({ results: (await grantsOf(db().connection.manager, { kind, id })).map(grantOf), next: null });
+  }));
+
+  app.get("/twake/grants/:grantId/", ...admin, expressWrap(async (req, res) => {
+    const found = await grantById(db().connection.manager, req.params.grantId);
+    if (!found) { return res.status(404).json({ reason: "no_grant" }); }
+    res.json(grantOf(found));
+  }));
+
+  const sourceParam = (body: any) => {
+    const kind = body?.source_kind, id = body?.source_id;
+    if ((kind !== "shared_drive" && kind !== "group") || typeof id !== "string" || !id.trim()) {
+      throw new ApiError("source_kind (shared_drive or group) and source_id", 400);
+    }
+    return { kind: kind as string, id: id as string };
+  };
+
+  const reportsOf = async (kind: string, id: string, change: Change | null) => {
+    if (!change) { return []; }
+    const grants = await grantsOf(db().connection.manager, { kind, id });
+    return Promise.all(grants.map((g) => membersReport(db(), g.doc_id, change)));
+  };
+
+  // The complete list of the members of the source of a grant, read at as_of; 409 when a newer one was given
+  app.put("/twake/grants/:grantId/members/", ...admin, expressWrap(async (req, res) => {
+    const found = await grantById(db().connection.manager, req.params.grantId);
+    if (!found) { return res.status(404).json({ reason: "no_grant" }); }
+    const change = await db().connection.transaction((m) =>
+      writeMembers(db(), m, found.source_kind, found.source_id, membersParam(req.body?.members), asOfParam(req.body?.as_of)));
+    if (!change) { return res.status(409).json({ as_of: ["A more recent list of members was already given."] }); }
+    res.json(await membersReport(db(), found.doc_id, change));
+  }));
+
+  // The members of a source: the complete list (PUT, at as_of) or who joined and who left (POST, at at)
+  app.put("/twake/grants/members/", ...admin, expressWrap(async (req, res) => {
+    const { kind, id } = sourceParam(req.body);
+    const change = await db().connection.transaction((m) =>
+      writeMembers(db(), m, kind, id, membersParam(req.body?.members), asOfParam(req.body?.as_of)));
+    res.json({ documents: await reportsOf(kind, id, change) });
+  }));
+  app.post("/twake/grants/members/", ...admin, expressWrap(async (req, res) => {
+    const { kind, id } = sourceParam(req.body);
+    const change = await db().connection.transaction((m) => changeMembers(db(), m, kind, id,
+      { add: membersParam(req.body?.add ?? []), remove: membersParam(req.body?.remove ?? []) }, asOfParam(req.body?.at)));
+    res.json({ documents: await reportsOf(kind, id, change) });
+  }));
+
+  // Grist gives the accesses of the teams itself: there is nothing to recompute
   app.post("/twake/grants/recompute/", ...admin, (_req, res) => {
     res.json({ documents: 0, restored: 0, removed: 0, next: null });
   });
