@@ -13,6 +13,8 @@ export const EVENT_TYPES = {
   documentDeleted: "com.twake.grist.document.deleted.v1",
   accessUpdated: "com.twake.grist.access.updated.v1",
   accessDeleted: "com.twake.grist.access.deleted.v1",
+  grantCreated: "com.twake.grist.grant.created.v1",
+  grantDeleted: "com.twake.grist.grant.deleted.v1",
 } as const;
 
 export type EventType = typeof EVENT_TYPES[keyof typeof EVENT_TYPES];
@@ -98,6 +100,10 @@ export interface AccessChange {
 }
 
 /** The people whose access a change_access entry changed, one by one. */
+/** The document whose groups Grist rebuilt: a change of its accesses, whatever changed, or a move to a workspace */
+export const changedAccessOf = (action: string, details: unknown): string | null =>
+  action === "document.change_access" || action === "document.move" ? idOf(details) : null;
+
 export function accessChangesOfAudit(action: string, details: unknown): AccessChange[] {
   if (action !== "document.change_access") { return []; }
   const d = details as any;

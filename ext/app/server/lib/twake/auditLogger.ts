@@ -4,8 +4,9 @@ import { AuditEventProperties, IAuditLogger } from "app/server/lib/IAuditLogger"
 import log from "app/server/lib/log";
 import { RequestOrSession } from "app/server/lib/sessionUtils";
 import {
-  accessChangesOfAudit, CloudEvent, documentEventOfAudit, EVENT_TYPES, makeEvent,
+  accessChangesOfAudit, changedAccessOf, CloudEvent, documentEventOfAudit, EVENT_TYPES, makeEvent,
 } from "app/server/lib/twake/events";
+import { relinkGrants } from "app/server/lib/twake/grants";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { GestureField, peopleByIds, stampDate } from "app/server/lib/twake/store";
 
@@ -41,10 +42,16 @@ export function createTwakeAuditLogger(db: HomeDBManager, publisher: Publisher):
     const doc = documentEventOfAudit(properties.action, properties.details);
     const field = doc && DATED[doc.type];
     if (field) { await stampDate(db, doc.data.id, field, new Date()); }
+    // Grist deletes the groups of a document deleted for good, not its grants: a drive would keep naming it
+    if (doc?.type === EVENT_TYPES.documentDeleted) {
+      await db.connection.query(`DELETE FROM twake_grants WHERE doc_id = $1`, [doc.data.id]);
+    }
     if (doc) {
       const data = doc.type === EVENT_TYPES.documentCreated && actor ? { ...doc.data, creator: actor } : doc.data;
       return [makeEvent(doc.type, data, at())];
     }
+    const relinked = changedAccessOf(properties.action, properties.details);
+    if (relinked) { await db.connection.transaction((m) => relinkGrants(m, relinked)); }
     const changes = accessChangesOfAudit(properties.action, properties.details);
     if (!changes.length) { return []; }
     const people = await peopleByIds(db, changes.map((c) => c.userId));

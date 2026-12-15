@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  accessChangesOfAudit, documentEventOfAudit, EVENT_TYPES, makeEvent, parsePlacement,
+  accessChangesOfAudit, changedAccessOf, documentEventOfAudit, EVENT_TYPES, makeEvent, parsePlacement,
 } from "../../ext/app/server/lib/twake/events.ts";
 
 test("a rename gives document.updated, with the document as Docs names it", () => {
@@ -40,6 +40,12 @@ test("an access change gives one change per person, null when taken back", () =>
   }), [{ documentId: "d", userId: 7, access: "editors" }, { documentId: "d", userId: 8, access: null }]);
   assert.deepEqual(accessChangesOfAudit("document.change_access", { document: { id: "d" }, access_changes: { public_access: "viewers" } }), []);
   assert.deepEqual(accessChangesOfAudit("document.rename", {}), []);
+});
+
+test("any access change, the inheritance included, names the document whose grants are tied back", () => {
+  assert.equal(changedAccessOf("document.change_access", { document: { id: "d" }, access_changes: { max_inherited_access: "viewers" } }), "d");
+  assert.equal(changedAccessOf("document.move", { current: { document: { id: "d" } } }), "d");
+  assert.equal(changedAccessOf("document.rename", { document: { id: "d" } }), null);
 });
 
 test("an event names its actor by sub", () => {
