@@ -29,6 +29,7 @@ The extension speaks the contract of the app `twake` of Docs, so that the side s
   - `GET /twake-ui/api/session`: the id token of the SSO, the e-mail and the instance of the person, for the Twake bar and the share page; 401 when the id token is about to expire;
   - `GET /twake-ui/api/documents/:id/accesses`: the accesses of a document, for anyone who has it (Grist gives them whole to owners only), with its drives and their members, and its groups by their number of members. The id may be the urlId Grist puts in its addresses;
   - `POST|PATCH|DELETE /twake-ui/api/documents/:id/grants/…`: an owner shares with a group of her organization, from Grist itself; the group is checked with the side service (`TWAKE_SIDE_SERVICE_URL`, `TWAKE_SIDE_SERVICE_TOKEN`);
+  - `GET /twake-ui/api/groups/:organization/:id/member-count`: how many people a group of her organization holds, as the directory counts them through the side service, for the suggestions of the share dialog;
   - `GET /twake-ui/share/`: the share dialog, the service of the intent SHARE that Drive frames (`frame-ancestors`: `TWAKE_SHARE_FRAME_ANCESTORS`, none when it is not set);
   - `/twake-ui/static/`: the front (`bar.js`, `share.js`).
 

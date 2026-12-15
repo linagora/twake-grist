@@ -75,6 +75,17 @@ async function groupExists(organizationId: string, externalId: string): Promise<
   return Boolean((await res.json() as { exists?: boolean }).exists);
 }
 
+/** How many people a group holds, as the side service reads it in the directory; null for an unknown group */
+async function groupMemberCount(organizationId: string, externalId: string): Promise<number | null> {
+  const base = process.env.TWAKE_SIDE_SERVICE_URL;
+  if (!base) { throw new ApiError("the directory cannot be asked", 503); }
+  const res = await fetch(`${base}/v1/organizations/${encodeURIComponent(organizationId)}/groups/${encodeURIComponent(externalId)}/members/count`,
+    { headers: { authorization: `Bearer ${process.env.TWAKE_SIDE_SERVICE_TOKEN ?? ""}` } });
+  if (res.status === 404) { return null; }
+  if (!res.ok) { throw new ApiError("the directory cannot be asked", 503); }
+  return (await res.json() as { member_count: number }).member_count;
+}
+
 function signedIn(db: HomeDBManager, req: express.Request) {
   const mreq = req as RequestWithLogin;
   return Boolean(mreq.userId && mreq.userId !== db.getAnonymousUserId());
@@ -188,6 +199,21 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     await publisher.publish(makeEvent(EVENT_TYPES.grantDeleted, { ...grantEventOf(found), members } as any,
       { id: randomUUID(), now: new Date() }));
     res.status(204).end();
+  }));
+
+  /**
+   * How many people a group of her organization holds, for the share dialog: the suggestions of the Workplace count
+   * only her contacts, without her. Another organization's directory is not hers to read.
+   */
+  app.get(`${BROWSER_PREFIX}/api/groups/:organizationId/:externalId/member-count`, userId, expressWrap(async (req, res) => {
+    if (!signedIn(db(), req)) { throw new ApiError("sign in first", 401); }
+    const { organizationId, externalId } = req.params;
+    if ((req as RequestWithLogin).user?.options?.ssoExtraInfo?.organizationId !== organizationId) {
+      throw new ApiError("a group of her organization only", 403);
+    }
+    const count = await groupMemberCount(organizationId, externalId);
+    if (count === null) { throw new ApiError("unknown group", 404); }
+    res.json({ member_count: count });
   }));
 
   // The id token of the SSO and the Workplace of the person, for the Twake bar and the share page

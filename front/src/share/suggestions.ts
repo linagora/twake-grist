@@ -1,4 +1,4 @@
-import { GROUP } from "./SharePanel";
+import { GROUP, groupOfSuggestion } from "./SharePanel";
 
 /** A suggestion of `GET /contacts/suggest` of the Workplace: a person, or a group of the organization */
 export interface ApiSuggestion {
@@ -46,4 +46,19 @@ export function toSuggestions(data: ApiSuggestion[], membersLabel: (n: number) =
     if (s.type === "io.cozy.contacts" && email) { people.push({ id: email, email, name: a.fullname || email }); }
   }
   return [...groups, ...people];
+}
+
+/**
+ * The groups with the number of people the directory gives them: the Workplace counts only the contacts of the
+ * person who shares, without her. A number the directory does not give leaves the one of the Workplace.
+ */
+export async function withDirectoryCounts(suggestions: SuggestedMember[],
+  count: (organizationId: string, externalId: string) => Promise<number | null>,
+  membersLabel: (n: number) => string): Promise<SuggestedMember[]> {
+  return Promise.all(suggestions.map(async (s) => {
+    const group = s.isGroup ? groupOfSuggestion(s) : null;
+    if (!group) { return s; }
+    const n = await count(group.organizationId, group.externalId).catch(() => null);
+    return n === null ? s : { ...s, subtitle: membersLabel(n) };
+  }));
 }
