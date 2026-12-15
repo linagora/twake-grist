@@ -1,0 +1,103 @@
+import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
+
+import { EntityManager } from "typeorm";
+
+/**
+ * The state of the extension, in the home database of Grist, next to its
+ * tables. Grist runs a closed list of migrations: these tables are made at
+ * startup, and only on Postgres, which both deployments use.
+ */
+const TABLES = [
+  `CREATE TABLE IF NOT EXISTS twake_gestures (
+    doc_id varchar PRIMARY KEY,
+    title_at timestamptz,
+    trash_at timestamptz,
+    moved_at timestamptz
+  )`,
+  // The proof a creation from Drive gives its pointer, used up when the pointer lands in a shared drive
+  "ALTER TABLE twake_gestures ADD COLUMN IF NOT EXISTS creation_proof varchar",
+];
+
+export async function ensureTables(db: HomeDBManager) {
+  if (db.connection.options.type !== "postgres") {
+    throw new Error("twake: the extension needs the home database on Postgres");
+  }
+  for (const sql of TABLES) { await db.connection.query(sql); }
+}
+
+export type GestureField = "title_at" | "trash_at" | "moved_at";
+
+/**
+ * Locks the dates of a document and tells if a gesture dated `asOf` is not
+ * older than the last one applied to the same field. Within the transaction
+ * of the gesture: the date is kept by `keepDate`, in the same one.
+ */
+export async function isNotStale(manager: EntityManager, docId: string, field: GestureField, asOf: Date) {
+  await manager.query("INSERT INTO twake_gestures (doc_id) VALUES ($1) ON CONFLICT (doc_id) DO NOTHING", [docId]);
+  const rows = await manager.query(`SELECT ${field} AS at FROM twake_gestures WHERE doc_id = $1 FOR UPDATE`, [docId]);
+  const last: Date | null = rows[0]?.at ?? null;
+  return !last || asOf.getTime() >= new Date(last).getTime();
+}
+
+export async function keepDate(manager: EntityManager, docId: string, field: GestureField, at: Date) {
+  await manager.query(`UPDATE twake_gestures SET ${field} = $2 WHERE doc_id = $1`, [docId, at]);
+}
+
+/** The ids, sub, instance and e-mail of people of Grist, by id. */
+export async function peopleByIds(db: HomeDBManager, ids: number[]) {
+  if (!ids.length) { return new Map<number, Person>(); }
+  const rows: { id: number, email: string, options: any }[] = await db.connection.query(
+    `SELECT u.id, l.email, u.options FROM users u JOIN logins l ON l.user_id = u.id WHERE u.id = ANY($1)`, [ids]);
+  return new Map(rows.map((r) => [r.id, personOf(r.email, r.options)]));
+}
+
+/** The id of a person of Grist from her sub, else her e-mail. */
+export async function userIdOf(db: HomeDBManager, key: string): Promise<number | null> {
+  const rows: { id: number }[] = await db.connection.query(
+    `SELECT u.id FROM users u JOIN logins l ON l.user_id = u.id
+      WHERE (u.options::jsonb -> 'ssoExtraInfo' ->> 'sub') = $1 OR l.email = lower($1)
+      ORDER BY ((u.options::jsonb -> 'ssoExtraInfo' ->> 'sub') = $1) DESC NULLS LAST LIMIT 1`, [key]);
+  return rows[0]?.id ?? null;
+}
+
+/**
+ * The author of a gesture made in Drive: the person of that instance, and with
+ * that e-mail when one is given. An e-mail alone never names her: two
+ * instances may share it.
+ */
+export async function authorIdOf(db: HomeDBManager, instance: string, email?: string): Promise<number | null> {
+  const rows: { id: number }[] = await db.connection.query(
+    `SELECT u.id FROM users u JOIN logins l ON l.user_id = u.id
+      WHERE lower(u.options::jsonb -> 'ssoExtraInfo' ->> 'workplaceFqdn') = lower($1)
+        AND ($2::text IS NULL OR l.email = lower($2))`, [instance, email ?? null]);
+  return rows.length === 1 ? rows[0].id : null;
+}
+
+export async function keepCreationProof(db: HomeDBManager, docId: string, proof: string) {
+  await db.connection.query(
+    `INSERT INTO twake_gestures (doc_id, creation_proof) VALUES ($1, $2)
+      ON CONFLICT (doc_id) DO UPDATE SET creation_proof = EXCLUDED.creation_proof`, [docId, proof]);
+}
+
+/** Every person of Grist the Workplace knows: those with a sub. */
+export async function allPeople(db: HomeDBManager): Promise<Person[]> {
+  const rows: { email: string, options: any }[] = await db.connection.query(
+    `SELECT l.email, u.options FROM users u JOIN logins l ON l.user_id = u.id
+      WHERE (u.options::jsonb -> 'ssoExtraInfo' ->> 'sub') IS NOT NULL ORDER BY u.id`);
+  return rows.map((r) => personOf(r.email, r.options));
+}
+
+export interface Person {
+  sub: string | null;
+  email: string;
+  workplace_fqdn: string | null;
+}
+
+function personOf(email: string, options: any): Person {
+  const extra = (typeof options === "string" ? JSON.parse(options) : options)?.ssoExtraInfo ?? {};
+  return {
+    sub: typeof extra.sub === "string" ? extra.sub : null,
+    email,
+    workplace_fqdn: typeof extra.workplaceFqdn === "string" ? extra.workplaceFqdn : null,
+  };
+}

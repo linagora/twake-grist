@@ -1,44 +1,53 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { EVENT_TYPES, eventOfAudit, parsePlacement } from "../../ext/app/server/lib/twake/events.ts";
+import {
+  accessChangesOfAudit, documentEventOfAudit, EVENT_TYPES, makeEvent, parsePlacement,
+} from "../../ext/app/server/lib/twake/events.ts";
 
-const at = { id: "e1", now: new Date("2026-12-10T10:00:00Z") };
-
-test("a rename gives document.updated with the id of the document", () => {
-  const event = eventOfAudit("document.rename", {
+test("a rename gives document.updated, with the document as Docs names it", () => {
+  assert.deepEqual(documentEventOfAudit("document.rename", {
     previous: { document: { id: "doc1", name: "A" } },
     current: { document: { id: "doc1", name: "B" } },
-  }, "alice@grist-drive.test", at);
-  assert.deepEqual(event, {
-    specversion: "1.0", id: "e1", source: "grist", type: EVENT_TYPES.documentUpdated,
-    time: "2026-12-10T10:00:00.000Z",
-    data: { document_id: "doc1", actor: { email: "alice@grist-drive.test" } },
-  });
+  }), { type: EVENT_TYPES.documentUpdated, data: { id: "doc1", title: "B" } });
 });
 
 test("a duplicate gives document.created for the copy", () => {
-  const event = eventOfAudit("document.duplicate", {
-    original: { document: { id: "src" } },
-    duplicate: { document: { id: "copy" } },
+  assert.deepEqual(documentEventOfAudit("document.duplicate", {
+    original: { document: { id: "src", name: "S" } },
+    duplicate: { document: { id: "copy", name: "S (copy)" } },
     options: { as_template: false },
-  }, null, at);
-  assert.equal(event?.type, EVENT_TYPES.documentCreated);
-  assert.deepEqual(event?.data, { document_id: "copy" });
+  }), { type: EVENT_TYPES.documentCreated, data: { id: "copy", title: "S (copy)" } });
 });
 
-test("trash, restore, delete and access changes are passed on", () => {
+test("trash, restore and delete are passed on", () => {
   const details = { document: { id: "d" } };
-  assert.equal(eventOfAudit("document.move_to_trash", details, null, at)?.type, EVENT_TYPES.documentTrashed);
-  assert.equal(eventOfAudit("document.restore_from_trash", details, null, at)?.type, EVENT_TYPES.documentRestored);
-  assert.equal(eventOfAudit("document.delete", details, null, at)?.type, EVENT_TYPES.documentDeleted);
-  assert.equal(eventOfAudit("document.change_access", details, null, at)?.type, EVENT_TYPES.accessUpdated);
+  assert.equal(documentEventOfAudit("document.move_to_trash", details)?.type, EVENT_TYPES.documentTrashed);
+  assert.equal(documentEventOfAudit("document.restore_from_trash", details)?.type, EVENT_TYPES.documentRestored);
+  assert.equal(documentEventOfAudit("document.delete", details)?.type, EVENT_TYPES.documentDeleted);
 });
 
 test("actions Drive does not show give nothing", () => {
-  assert.equal(eventOfAudit("document.open", { document: { id: "d" } }, null, at), null);
-  assert.equal(eventOfAudit("document.modify", { document: { id: "d" } }, null, at), null);
-  assert.equal(eventOfAudit("document.rename", {}, null, at), null);
+  assert.equal(documentEventOfAudit("document.open", { document: { id: "d" } }), null);
+  assert.equal(documentEventOfAudit("document.change_access", { document: { id: "d" } }), null);
+  assert.equal(documentEventOfAudit("document.rename", {}), null);
+});
+
+test("an access change gives one change per person, null when taken back", () => {
+  assert.deepEqual(accessChangesOfAudit("document.change_access", {
+    document: { id: "d" },
+    access_changes: { users: [{ id: 7, email: "bob@x", access: "editors" }, { id: 8, access: null }], public_access: null },
+  }), [{ documentId: "d", userId: 7, access: "editors" }, { documentId: "d", userId: 8, access: null }]);
+  assert.deepEqual(accessChangesOfAudit("document.change_access", { document: { id: "d" }, access_changes: { public_access: "viewers" } }), []);
+  assert.deepEqual(accessChangesOfAudit("document.rename", {}), []);
+});
+
+test("an event names its actor by sub", () => {
+  const event = makeEvent(EVENT_TYPES.accessDeleted, { document_id: "d", sub: "bob", email: "bob@x", workplace_fqdn: null },
+    { id: "e1", now: new Date("2026-12-10T10:00:00Z"), actor: "alice" });
+  assert.equal(event.twakeactor, "alice");
+  assert.equal(event.time, "2026-12-10T10:00:00.000Z");
+  assert.equal(makeEvent(EVENT_TYPES.documentDeleted, { id: "d" }, { id: "e", now: new Date() }).twakeactor, undefined);
 });
 
 test("a placement takes a host and a folder id, nothing else", () => {
