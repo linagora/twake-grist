@@ -6,6 +6,7 @@ import { GristServer } from "app/server/lib/GristServer";
 import log from "app/server/lib/log";
 import { trustOrigin } from "app/server/lib/requestUtils";
 import { ownerIdOf } from "app/server/lib/twake/admin";
+import { teamPeople } from "app/server/lib/twake/grants";
 import { EVENT_TYPES, makeEvent, parsePlacement } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { sessionReply } from "app/server/lib/twake/session";
@@ -91,7 +92,7 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     // A role of her own, not the one the public link gives to anyone
     const effective = db().unwrapQueryResult(await db().getDocAccess(scope, { flatten: true, excludeUsersWithoutAccess: true }));
     const withAccess = new Set(effective.users.filter((u) => u.access && u.email !== EVERYONE).map((u) => u.id));
-    if (!withAccess.has(me)) { throw new ApiError("no access", 403); }
+    if (!withAccess.has(me) && !(await teamPeople(db(), docId)).has(me)) { throw new ApiError("no access", 403); }
     const all = db().unwrapQueryResult(await db().getDocAccess(scope));
     // The guests of the site with no access to this document are left out
     res.json({ ...all, users: all.users.filter((u) => withAccess.has(u.id) || u.email === EVERYONE) });

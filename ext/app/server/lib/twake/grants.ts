@@ -1,0 +1,273 @@
+import { ApiError } from "app/common/ApiError";
+import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
+import { Person, peopleByIds } from "app/server/lib/twake/store";
+
+import { randomUUID } from "crypto";
+import { EntityManager } from "typeorm";
+
+/**
+ * The grants of the side service on Grist: a source of members (a shared
+ * drive, a group of an organization) is two team groups of Grist, its members
+ * who write and those who only read; a grant poses them in the roles of a
+ * document. Grist then gives the accesses itself, the strongest one when a
+ * person has several.
+ */
+
+export interface Member {
+  email: string;
+  sub?: string | null;
+  workplace_fqdn?: string | null;
+  read_only?: boolean;
+}
+
+export interface GrantRow {
+  id: string;
+  doc_id: string;
+  source_kind: string;
+  source_id: string;
+  organization_id: string | null;
+  external_id: string | null;
+  owner_instance: string | null;
+  name: string | null;
+  role: string;
+}
+
+/** A grant as the side service reads it, in the shape of the grants of Docs */
+export const grantOf = (g: GrantRow) => ({
+  id: g.id, document_id: g.doc_id, source_kind: g.source_kind, source_id: g.source_id,
+  organization_id: g.organization_id, external_id: g.external_id, owner_instance: g.owner_instance,
+  name: g.name ?? undefined, role: g.role,
+});
+
+/** The role group of Grist where each team of a grant goes: who writes gets the role of the grant, who reads views */
+const roleGroupsOf = (role: string) => ({ write: role === "reader" ? "viewers" : "editors", read: "viewers" });
+
+async function sourceTeams(m: EntityManager, kind: string, id: string): Promise<{ write: number, read: number }> {
+  const found = await m.query(`SELECT team_write, team_read FROM twake_sources WHERE source_kind = $1 AND source_id = $2`,
+    [kind, id]);
+  if (found.length) { return { write: found[0].team_write, read: found[0].team_read }; }
+  // A team name is unique in the whole installation: the kind and the id of the source make it so
+  const team = async (side: string) => (await m.query(
+    `INSERT INTO groups (name, type) VALUES ($1, 'team') RETURNING id`, [`${kind}:${id}:${side}`]))[0].id as number;
+  const teams = { write: await team("write"), read: await team("read") };
+  await m.query(`INSERT INTO twake_sources (source_kind, source_id, team_write, team_read) VALUES ($1, $2, $3, $4)`,
+    [kind, id, teams.write, teams.read]);
+  return teams;
+}
+
+async function roleGroupId(m: EntityManager, docId: string, name: string): Promise<number> {
+  const rows = await m.query(
+    `SELECT g.id FROM acl_rules a JOIN groups g ON g.id = a.group_id WHERE a.doc_id = $1 AND g.name = $2`, [docId, name]);
+  if (!rows.length) { throw new Error(`no ${name} group for ${docId}`); }
+  return rows[0].id;
+}
+
+async function link(m: EntityManager, group: number, team: number, on: boolean) {
+  if (on) {
+    await m.query(`INSERT INTO group_groups (group_id, subgroup_id) SELECT $1, $2
+      WHERE NOT EXISTS (SELECT 1 FROM group_groups WHERE group_id = $1 AND subgroup_id = $2)`, [group, team]);
+  } else {
+    await m.query(`DELETE FROM group_groups WHERE group_id = $1 AND subgroup_id = $2`, [group, team]);
+  }
+}
+
+async function attach(m: EntityManager, g: GrantRow, on: boolean) {
+  const teams = await sourceTeams(m, g.source_kind, g.source_id);
+  const groups = roleGroupsOf(g.role);
+  await link(m, await roleGroupId(m, g.doc_id, groups.write), teams.write, on);
+  await link(m, await roleGroupId(m, g.doc_id, groups.read), teams.read, on);
+}
+
+/** Poses the grant of a source on a document, or updates its role; true when it is new. */
+export async function poseGrant(m: EntityManager, docId: string, data: Omit<GrantRow, "id" | "doc_id">) {
+  const existing: GrantRow[] = await m.query(
+    `SELECT * FROM twake_grants WHERE doc_id = $1 AND source_kind = $2 AND source_id = $3 FOR UPDATE`,
+    [docId, data.source_kind, data.source_id]);
+  if (existing.length) {
+    const before = existing[0];
+    if (before.role !== data.role) { await attach(m, before, false); }
+    await m.query(`UPDATE twake_grants SET role = $2, name = $3, owner_instance = $4 WHERE id = $1`,
+      [before.id, data.role, data.name ?? before.name, data.owner_instance ?? before.owner_instance]);
+    const after = { ...before, role: data.role };
+    await attach(m, after, true);
+    return { grant: after, created: false };
+  }
+  const grant: GrantRow = { id: randomUUID(), doc_id: docId, ...data };
+  await m.query(`INSERT INTO twake_grants (id, doc_id, source_kind, source_id, organization_id, external_id,
+    owner_instance, name, role) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [grant.id, docId, grant.source_kind, grant.source_id, grant.organization_id, grant.external_id,
+      grant.owner_instance, grant.name, grant.role]);
+  await attach(m, grant, true);
+  return { grant, created: true };
+}
+
+export async function removeGrant(m: EntityManager, grant: GrantRow) {
+  await attach(m, grant, false);
+  await m.query(`DELETE FROM twake_grants WHERE id = $1`, [grant.id]);
+}
+
+/**
+ * Ties the teams of the grants of a document back to its groups. Grist empties the member groups of a document when
+ * its owner limits what it inherits (maxInheritedRole), and it does not know the teams it drops.
+ */
+export async function relinkGrants(m: EntityManager, docId: string) {
+  for (const g of await grantsOf(m, { docId })) { await attach(m, g, true); }
+}
+
+export const grantsOf = (m: EntityManager, where: { docId?: string, kind?: string, id?: string }): Promise<GrantRow[]> =>
+  m.query(`SELECT * FROM twake_grants WHERE ($1::text IS NULL OR doc_id = $1)
+    AND ($2::text IS NULL OR source_kind = $2) AND ($3::text IS NULL OR source_id = $3) ORDER BY doc_id, id`,
+  [where.docId ?? null, where.kind ?? null, where.id ?? null]);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** One grant by its id; an id that is not a uuid names none */
+export async function grantById(m: EntityManager, id: string): Promise<GrantRow | null> {
+  if (!UUID.test(id)) { return null; }
+  return (await m.query(`SELECT * FROM twake_grants WHERE id = $1`, [id]))[0] ?? null;
+}
+
+/** The people of a source as the team groups hold them: the members not removed */
+async function syncTeams(db: HomeDBManager, m: EntityManager, kind: string, id: string) {
+  const teams = await sourceTeams(m, kind, id);
+  const rows: { email: string, read_only: boolean }[] = await m.query(
+    `SELECT email, read_only FROM twake_source_members WHERE source_kind = $1 AND source_id = $2 AND NOT removed`,
+    [kind, id]);
+  await m.query(`DELETE FROM group_users WHERE group_id = ANY($1)`, [[teams.write, teams.read]]);
+  for (const row of rows) {
+    // A member who never signed in to Grist gets her user there, as a share by e-mail does
+    const user = await db.getUserByLoginWithRetry(row.email, { manager: m });
+    await m.query(`INSERT INTO group_users (group_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [row.read_only ? teams.read : teams.write, user.id]);
+  }
+}
+
+export interface Change { emails: string[], removed: string[] }
+
+/**
+ * The complete list of the members of a source, read at `asOf`: null when a
+ * newer list was already given. A member left out whose row is older is
+ * removed; a row newer than `asOf` is a change made while the list was read.
+ */
+export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: string, id: string, members: Member[],
+  asOf: Date): Promise<Change | null> {
+  await sourceTeams(m, kind, id);
+  const source = await m.query(
+    `SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2 FOR UPDATE`, [kind, id]);
+  const last = source[0]?.members_as_of;
+  if (last && asOf.getTime() < new Date(last).getTime()) { return null; }
+  const listed = new Set(members.map((x) => x.email.toLowerCase()));
+  for (const x of members) {
+    await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, read_only, removed, at)
+      VALUES ($1, $2, $3, $4, false, $5)
+      ON CONFLICT (source_kind, source_id, email) DO UPDATE SET read_only = EXCLUDED.read_only, removed = false,
+        at = EXCLUDED.at WHERE twake_source_members.at <= EXCLUDED.at`,
+    [kind, id, x.email.toLowerCase(), Boolean(x.read_only), asOf]);
+  }
+  const gone: { email: string }[] = await m.query(`UPDATE twake_source_members SET removed = true, at = $3
+    WHERE source_kind = $1 AND source_id = $2 AND NOT removed AND at < $3 AND NOT (email = ANY($4))
+    RETURNING email`, [kind, id, asOf, [...listed]]).then((r: any) => Array.isArray(r[0]) ? r[0] : r);
+  await m.query(`UPDATE twake_sources SET members_as_of = $3 WHERE source_kind = $1 AND source_id = $2`, [kind, id, asOf]);
+  await syncTeams(db, m, kind, id);
+  return { emails: [...listed], removed: gone.map((g) => g.email) };
+}
+
+/** Members added to or removed from a source at `at`: a member whose row is newer is left as she is. */
+export async function changeMembers(db: HomeDBManager, m: EntityManager, kind: string, id: string,
+  change: { add: Member[], remove: Member[] }, at: Date): Promise<Change> {
+  await sourceTeams(m, kind, id);
+  const source = await m.query(`SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2
+    FOR UPDATE`, [kind, id]);
+  const last = source[0]?.members_as_of;
+  const write = async (x: Member, removed: boolean) => {
+    if (last && at.getTime() < new Date(last).getTime()) { return; }
+    await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, read_only, removed, at)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      ON CONFLICT (source_kind, source_id, email) DO UPDATE SET read_only = EXCLUDED.read_only,
+        removed = EXCLUDED.removed, at = EXCLUDED.at WHERE twake_source_members.at <= EXCLUDED.at`,
+    [kind, id, x.email.toLowerCase(), Boolean(x.read_only), removed, at]);
+  };
+  for (const x of change.add) { await write(x, false); }
+  for (const x of change.remove) { await write(x, true); }
+  await syncTeams(db, m, kind, id);
+  return { emails: change.add.map((x) => x.email.toLowerCase()), removed: change.remove.map((x) => x.email.toLowerCase()) };
+}
+
+/** The people of a grant, by e-mail, with the role they hold on the document through it */
+export async function teamPeople(db: HomeDBManager, docId: string): Promise<Map<number, string>> {
+  const rows: { user_id: number, role: string, side: string }[] = await db.connection.query(
+    `SELECT gu.user_id, g.role, CASE WHEN gu.group_id = s.team_write THEN 'write' ELSE 'read' END AS side
+      FROM twake_grants g JOIN twake_sources s ON s.source_kind = g.source_kind AND s.source_id = g.source_id
+      JOIN group_users gu ON gu.group_id IN (s.team_write, s.team_read) WHERE g.doc_id = $1`, [docId]);
+  const rank: Record<string, number> = { reader: 1, editor: 2, owner: 3 };
+  const roles = new Map<number, string>();
+  for (const r of rows) {
+    const role = r.side === "write" && r.role !== "reader" ? "editor" : "reader";
+    if (!roles.has(r.user_id) || rank[role] > rank[roles.get(r.user_id)!]) { roles.set(r.user_id, role); }
+  }
+  return roles;
+}
+
+/** A grant in the shape of the grant events of Docs */
+export const grantEventOf = (g: GrantRow) => ({
+  document_id: g.doc_id, grant_id: g.id, source_kind: g.source_kind, source_id: g.source_id,
+  organization_id: g.organization_id, external_id: g.external_id, owner_instance: g.owner_instance, role: g.role,
+});
+
+/** The people the teams of a grant hold */
+export async function teamMembersOf(db: HomeDBManager, g: GrantRow): Promise<Person[]> {
+  const rows: { user_id: number }[] = await db.connection.query(
+    `SELECT DISTINCT gu.user_id FROM twake_sources s JOIN group_users gu ON gu.group_id IN (s.team_write, s.team_read)
+      WHERE s.source_kind = $1 AND s.source_id = $2`, [g.source_kind, g.source_id]);
+  return [...(await peopleByIds(db, rows.map((r) => r.user_id))).values()];
+}
+
+/** The members a route takes: an e-mail each, the rest optional */
+export function membersParam(value: unknown): Member[] {
+  if (!Array.isArray(value)) { throw new ApiError("members: a list", 400); }
+  return value.filter((x) => typeof x?.email === "string" && x.email).map((x) => ({
+    email: x.email, sub: x.sub ?? null, workplace_fqdn: x.workplace_fqdn ?? null, read_only: Boolean(x.read_only),
+  }));
+}
+
+/** The documents a person reaches through the teams of a grant, of any source */
+export async function throughTeams(db: HomeDBManager, userId: number): Promise<string[]> {
+  const rows: { doc_id: string }[] = await db.connection.query(
+    `SELECT DISTINCT g.doc_id FROM twake_grants g
+      JOIN twake_sources s ON s.source_kind = g.source_kind AND s.source_id = g.source_id
+      JOIN group_users gu ON gu.group_id IN (s.team_write, s.team_read) WHERE gu.user_id = $1`, [userId]);
+  return rows.map((r) => r.doc_id);
+}
+
+/** The documents a person sees through a shared drive that holds them: she has no pointer of her own for them (S2) */
+export async function inDrive(db: HomeDBManager, userId: number): Promise<Set<string>> {
+  const rows: { doc_id: string }[] = await db.connection.query(
+    `SELECT DISTINCT g.doc_id FROM twake_grants g
+      JOIN twake_sources s ON s.source_kind = g.source_kind AND s.source_id = g.source_id
+      JOIN group_users gu ON gu.group_id IN (s.team_write, s.team_read)
+      WHERE g.source_kind = 'shared_drive' AND gu.user_id = $1`, [userId]);
+  return new Set(rows.map((r) => r.doc_id));
+}
+
+/** The report of a change of members on one document, in the shape of the reports of Docs */
+export async function membersReport(db: HomeDBManager, docId: string, change: Change) {
+  const emails = [...new Set([...change.emails, ...change.removed])];
+  const ids: { id: number, email: string }[] = emails.length ? await db.connection.query(
+    `SELECT u.id, l.email FROM users u JOIN logins l ON l.user_id = u.id WHERE l.email = ANY($1)`, [emails]) : [];
+  const people = await peopleByIds(db, ids.map((r) => r.id));
+  const roles = await teamPeople(db, docId);
+  const of = (email: string) => {
+    const id = ids.find((r) => r.email === email)?.id;
+    return id ? { id, person: people.get(id) as Person } : null;
+  };
+  const changed = change.emails.flatMap((e) => {
+    const found = of(e);
+    return found ? [{ ...found.person, role: roles.get(found.id) ?? null }] : [];
+  });
+  const removed = change.removed.flatMap((e) => of(e)?.person ? [of(e)!.person] : []);
+  const count = (await db.connection.query(
+    `SELECT count(DISTINCT gu.user_id)::int AS n FROM twake_grants g JOIN twake_sources s
+      ON s.source_kind = g.source_kind AND s.source_id = g.source_id
+      JOIN group_users gu ON gu.group_id IN (s.team_write, s.team_read) WHERE g.doc_id = $1`, [docId]))[0]?.n ?? 0;
+  return { document_id: docId, member_count: count, changed, removed };
+}

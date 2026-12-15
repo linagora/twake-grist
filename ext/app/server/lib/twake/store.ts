@@ -16,6 +16,40 @@ const TABLES = [
   )`,
   // The proof a creation from Drive gives its pointer, used up when the pointer lands in a shared drive
   "ALTER TABLE twake_gestures ADD COLUMN IF NOT EXISTS creation_proof varchar",
+  // A source of members (a shared drive, a group of an organization) is two team groups of Grist: its members who
+  // write, and those who only read. Each member keeps the date of the last change about her, so that an older one
+  // changes nothing
+  `CREATE TABLE IF NOT EXISTS twake_sources (
+    source_kind varchar NOT NULL,
+    source_id varchar NOT NULL,
+    team_write integer NOT NULL,
+    team_read integer NOT NULL,
+    members_as_of timestamptz,
+    PRIMARY KEY (source_kind, source_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS twake_source_members (
+    source_kind varchar NOT NULL,
+    source_id varchar NOT NULL,
+    email varchar NOT NULL,
+    read_only boolean NOT NULL DEFAULT false,
+    removed boolean NOT NULL DEFAULT false,
+    at timestamptz NOT NULL,
+    PRIMARY KEY (source_kind, source_id, email)
+  )`,
+  // A grant: the teams of a source posed in the roles of a document
+  `CREATE TABLE IF NOT EXISTS twake_grants (
+    id uuid PRIMARY KEY,
+    doc_id varchar NOT NULL,
+    source_kind varchar NOT NULL,
+    source_id varchar NOT NULL,
+    organization_id varchar,
+    external_id varchar,
+    owner_instance varchar,
+    name varchar,
+    role varchar NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (doc_id, source_kind, source_id)
+  )`,
 ];
 
 export async function ensureTables(db: HomeDBManager) {
