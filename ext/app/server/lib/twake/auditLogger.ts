@@ -1,32 +1,56 @@
+import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { AuditEventAction } from "app/server/lib/AuditEvent";
 import { AuditEventProperties, IAuditLogger } from "app/server/lib/IAuditLogger";
 import log from "app/server/lib/log";
 import { RequestOrSession } from "app/server/lib/sessionUtils";
-import { eventOfAudit } from "app/server/lib/twake/events";
+import {
+  accessChangesOfAudit, CloudEvent, documentEventOfAudit, EVENT_TYPES, makeEvent,
+} from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
+import { peopleByIds } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
 
-/** Who did it, as far as the request tells: an e-mail, or nobody. */
-function actorEmailOf(requestOrSession: RequestOrSession): string | null {
+/** The sub of who did it, as the request tells: the user of a request, or of the session of a document. */
+function actorSubOf(requestOrSession: RequestOrSession): string | null {
   const r = requestOrSession as any;
-  const email = r?.user?.loginEmail ?? r?.fullUser?.email ?? r?.req?.user?.loginEmail ?? r?.fullUser?.()?.email;
-  return typeof email === "string" ? email : null;
+  const user = r?.user ?? r?.req?.user;
+  const sub = user?.options?.ssoExtraInfo?.sub;
+  return typeof sub === "string" ? sub : null;
 }
 
 /**
- * Grist calls its audit logger after each change of a document. This one
- * passes the changes Drive shows to RabbitMQ. It is not in the transaction of
- * the change: a publish that fails is logged, and the night pass of the side
- * service brings Drive back in step.
+ * Grist calls its audit logger after each change. This one passes the changes
+ * Drive shows to RabbitMQ. It is not in the transaction of the change: a
+ * publish that fails is logged, and the night pass of the side service brings
+ * Drive back in step.
  */
-export function createTwakeAuditLogger(publisher: Publisher): IAuditLogger {
+export function createTwakeAuditLogger(db: HomeDBManager, publisher: Publisher): IAuditLogger {
+  const eventsOf = async <Action extends AuditEventAction>(
+    requestOrSession: RequestOrSession, properties: AuditEventProperties<Action>,
+  ): Promise<CloudEvent[]> => {
+    const actor = actorSubOf(requestOrSession);
+    const at = () => ({ id: randomUUID(), now: new Date(), actor });
+    const doc = documentEventOfAudit(properties.action, properties.details);
+    if (doc) {
+      const data = doc.type === EVENT_TYPES.documentCreated && actor ? { ...doc.data, creator: actor } : doc.data;
+      return [makeEvent(doc.type, data, at())];
+    }
+    const changes = accessChangesOfAudit(properties.action, properties.details);
+    if (!changes.length) { return []; }
+    const people = await peopleByIds(db, changes.map((c) => c.userId));
+    return changes.flatMap((c) => {
+      const person = people.get(c.userId);
+      if (!person) { return []; }
+      return [makeEvent(c.access ? EVENT_TYPES.accessUpdated : EVENT_TYPES.accessDeleted, {
+        document_id: c.documentId, sub: person.sub, email: person.email, workplace_fqdn: person.workplace_fqdn,
+      }, at())];
+    });
+  };
   const send = async <Action extends AuditEventAction>(
     requestOrSession: RequestOrSession, properties: AuditEventProperties<Action>,
   ) => {
-    const event = eventOfAudit(properties.action, properties.details, actorEmailOf(requestOrSession),
-      { id: randomUUID(), now: new Date() });
-    if (event) { await publisher.publish(event); }
+    for (const event of await eventsOf(requestOrSession, properties)) { await publisher.publish(event); }
   };
   return {
     logEvent(requestOrSession, properties) {
