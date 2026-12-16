@@ -1,0 +1,255 @@
+# Grist in Twake Workplace, a throwaway stack: Grist built with the ext/ of
+# twake-grist, LemonLDAP, OpenLDAP, RabbitMQ. Project grist-drive, ports 4680
+# to 4689, hosts under STACK_DOMAIN (see README.md).
+name: grist-drive
+
+services:
+  grist:
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    image: twake-grist:${GRIST_TAG:-dev}
+    environment:
+      APP_HOME_URL: http://grist.${STACK_DOMAIN}:4681
+      GRIST_ORG_IN_PATH: "true"
+      GRIST_IN_SERVICE: "true"
+      GRIST_FORCE_LOGIN: "true"
+      GRIST_ANON_PLAYGROUND: "false"
+      GRIST_TELEMETRY_LEVEL: "off"
+      GRIST_ADMIN_EMAIL: admin@grist-drive.test
+      GRIST_DEFAULT_EMAIL: admin@grist-drive.test
+      GRIST_SESSION_SECRET: ${GRIST_SESSION_SECRET}
+      # Fictional data only: no gVisor, which needs privileges
+      GRIST_SANDBOX_FLAVOR: unsandboxed
+      TYPEORM_TYPE: postgres
+      TYPEORM_HOST: grist-postgres
+      TYPEORM_DATABASE: grist
+      TYPEORM_USERNAME: grist
+      TYPEORM_PASSWORD: ${GRIST_PG_PASSWORD}
+      GRIST_OIDC_IDP_ISSUER: http://auth.${STACK_DOMAIN}:4682/
+      GRIST_OIDC_IDP_CLIENT_ID: grist
+      GRIST_OIDC_IDP_CLIENT_SECRET: ${GRIST_OIDC_SECRET}
+      GRIST_OIDC_IDP_SCOPES: openid email profile
+      GRIST_OIDC_SP_IGNORE_EMAIL_VERIFIED: "true"
+      GRIST_OIDC_SP_PROFILE_NAME_ATTR: name
+      GRIST_IDP_EXTRA_PROPS: sub,workplaceFqdn,organizationId
+      GRIST_ENABLE_SCIM: "true"
+      # The Twake bar, served by the extension
+      GRIST_INCLUDE_CUSTOM_SCRIPT_URL: /twake-ui/static/bar.js
+      # Drive frames the share dialog
+      TWAKE_SHARE_FRAME_ANCESTORS: "http://*.${STACK_DOMAIN}:*"
+      # Whether a group lies in an organization, asked to the side service
+      TWAKE_SIDE_SERVICE_URL: http://side-service:8080
+      TWAKE_SIDE_SERVICE_TOKEN: ${SIDE_SERVICE_API_TOKEN}
+      TWAKE_ADMIN_TOKEN: ${TWAKE_ADMIN_TOKEN}
+      TWAKE_AMQP_URL: amqp://twake:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+    volumes:
+      - grist-data:/persist
+    ports: ["${STACK_BIND}:4681:8484"]
+    restart: unless-stopped
+    depends_on: [grist-postgres, rabbitmq, lemonldap]
+
+  grist-postgres:
+    mem_limit: 256m
+    memswap_limit: 256m
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: grist
+      POSTGRES_USER: grist
+      POSTGRES_PASSWORD: ${GRIST_PG_PASSWORD}
+    volumes:
+      - grist-pg:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  openldap:
+    mem_limit: 256m
+    memswap_limit: 256m
+    image: osixia/openldap:1.5.0
+    command: ["--copy-service"]
+    environment:
+      LDAP_ORGANISATION: Twake
+      LDAP_DOMAIN: grist-drive.test
+      LDAP_ADMIN_PASSWORD: ${LDAP_ADMIN_PASSWORD}
+    volumes:
+      - ./ldap/twake.ldif:/container/service/slapd/assets/config/bootstrap/schema/custom/02-twake.ldif:ro
+      - ./lemonldap/out/bootstrap.ldif:/container/service/slapd/assets/config/bootstrap/ldif/custom/50-users.ldif:ro
+
+  # The Workplace identity provider. The sub an app receives is the uid.
+  lemonldap:
+    mem_limit: 512m
+    memswap_limit: 512m
+    image: yadd/lemonldap-ng-full:2026-11-09
+    environment:
+      SSODOMAIN: ${STACK_DOMAIN}
+      PORTAL: http://auth.${STACK_DOMAIN}:4682
+      PROTECTION: none
+    volumes:
+      - ./lemonldap/out/lmConf-1.json:/var/lib/lemonldap-ng/conf/lmConf-1.json
+    ports: ["${STACK_BIND}:4682:80"]
+    depends_on: [openldap]
+
+  # Containers may not reach STACK_BIND: the portal URL, with its port,
+  # reaches LemonLDAP inside the project too
+  auth-alias:
+    mem_limit: 32m
+    memswap_limit: 32m
+    image: alpine/socat:1.8.0.3
+    command: ["tcp-listen:4682,fork,reuseaddr", "tcp-connect:lemonldap:80"]
+    networks:
+      default:
+        aliases: ["auth.${STACK_DOMAIN}"]
+    restart: unless-stopped
+
+  rabbitmq:
+    mem_limit: 256m
+    memswap_limit: 256m
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: twake
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD}"
+    volumes:
+      - ./rabbitmq/out/definitions.json:/etc/rabbitmq/definitions.json:ro
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-definitions.conf:ro
+    ports: ["127.0.0.1:4684:15672", "127.0.0.1:4685:5672"]
+    restart: unless-stopped
+
+  cozy:
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+    image: cozy/cozy-app-dev:latest
+    # The admin API listens on the container loopback: open it to the project
+    # network (never published) so the scripts can mint tokens through the container.
+    entrypoint: ["bash", "-c", "sed 's/COZY_ADMIN_HOST=\"127.0.0.1\"/COZY_ADMIN_HOST=\"0.0.0.0\"/' /usr/bin/docker-entrypoint.sh > /tmp/entrypoint.sh && exec bash /tmp/entrypoint.sh"]
+    environment:
+      COZY_STACK_HOST: dev.${STACK_DOMAIN}
+      COZY_STACK_PORT: "4680"
+      COZY_STACK_PASS: ${COZY_PASSPHRASE}
+      COZY_STACK_PATH: /opt/cozy-stack
+      COZY_OIDC_SECRET: ${COZY_OIDC_SECRET}
+      COZY_RABBITMQ_URL: amqp://twake:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      STACK_DOMAIN: ${STACK_DOMAIN}
+    volumes:
+      # cozy-stack with the pointers, built from its sources
+      - ${COZY_BIN_DIR}:/opt/cozy-stack:ro
+      # A build of Drive that reads the pointers the apps declare
+      - ${DRIVE_BUILD_DIR}:/data/cozy-app/drive:ro
+      - ./cozy.yaml:/etc/cozy/cozy.yaml:ro
+      - cozy-couch:/opt/couchdb/data
+      - cozy-storage:/data/cozy-storage
+    ports: ["${STACK_BIND}:4680:4680"]
+    # Containers may not reach STACK_BIND: instances call each other on loopback.
+    extra_hosts:
+      - "acme.${STACK_DOMAIN}:127.0.0.1"
+      - "beta.${STACK_DOMAIN}:127.0.0.1"
+      - "alice.${STACK_DOMAIN}:127.0.0.1"
+      - "bob.${STACK_DOMAIN}:127.0.0.1"
+      - "carol.${STACK_DOMAIN}:127.0.0.1"
+      - "dave.${STACK_DOMAIN}:127.0.0.1"
+      - "erin.${STACK_DOMAIN}:127.0.0.1"
+      - "frank.${STACK_DOMAIN}:127.0.0.1"
+      - "gina.${STACK_DOMAIN}:127.0.0.1"
+      - "oauthcallback.${STACK_DOMAIN}:127.0.0.1"
+    restart: unless-stopped
+    depends_on: [rabbitmq, registry]
+
+  # The directory API of the Workplace: the groups of the organizations, and the
+  # b2b.group.* events that their writes publish.
+  ldap-rest:
+    mem_limit: 256m
+    memswap_limit: 256m
+    image: yadd/ldap-rest:2.6.0
+    environment:
+      DM_PLUGINS: core/auth/hmac;core/twake/groups;core/twake/lifecycleEvents
+      # The side service, and the scripts of the stack (scripts/ldap-rest.py)
+      DM_AUTH_HMAC: "twake-grist-side-service:${LDAP_REST_HMAC_SECRET}:Grist side service,grist-drive-scripts:${LDAP_REST_HMAC_SECRET}:Stack scripts"
+      DM_LDAP_URL: ldap://openldap
+      DM_LDAP_BASE: dc=grist-drive,dc=test
+      DM_LDAP_DN: cn=admin,dc=grist-drive,dc=test
+      DM_LDAP_PWD: "${LDAP_ADMIN_PASSWORD}"
+      DM_TWAKE_GROUP_BASE: ou=groups,ou={org},ou=b2b,dc=grist-drive,dc=test
+      DM_TWAKE_GROUP_USER_BASE: ou=users,ou={org},ou=b2b,dc=grist-drive,dc=test
+      DM_TWAKE_GROUP_ORGANIZATION_DN: ou={org},ou=b2b,dc=grist-drive,dc=test
+      DM_GROUP_CLASSES: top,groupOfNames,twakeGroup
+      DM_GROUP_DUMMY_USER: cn=placeholder
+      DM_GROUP_SCHEMA: /app/node_modules/ldap-rest/static/schemas/twake/organizationGroups.json
+      DM_TWAKE_GROUP_MEMBER_FIELDS: '{"workplaceFqdn":"twakeWorkspaceUrl"}'
+      DM_RABBITMQ_URL: amqp://twake:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      DM_TWAKE_LIFECYCLE_RULES: /etc/ldap-rest/lifecycle-rules.json
+    volumes:
+      - ./ldap-rest/lifecycle-rules.json:/etc/ldap-rest/lifecycle-rules.json:ro
+    ports: ["127.0.0.1:4688:8081"]
+    restart: unless-stopped
+    depends_on: [openldap, rabbitmq]
+
+  # The workplace locator of common settings: the instance of a person by e-mail,
+  # learned from user.created on the auth exchange.
+  locator-postgres:
+    mem_limit: 256m
+    memswap_limit: 256m
+    image: postgres:16-alpine
+    environment: {POSTGRES_DB: locator, POSTGRES_USER: locator, POSTGRES_PASSWORD: "${GRIST_PG_PASSWORD}"}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"], interval: 2s, timeout: 3s, retries: 30}
+    volumes:
+      - ./locator/workplace_locator.sql:/docker-entrypoint-initdb.d/10-workplace-locator.sql:ro
+      - locator-pg:/var/lib/postgresql/data
+
+  locator:
+    mem_limit: 256m
+    memswap_limit: 256m
+    image: ghcr.io/linagora/twake-workplace-common-settings:v0.0.12
+    environment:
+      DATABASE_URL: postgres://locator:${GRIST_PG_PASSWORD}@locator-postgres:5432/locator
+      SECRET_API_KEY: "${LOCATOR_TOKEN}"
+      RABBITMQ_URL: amqp://twake:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      RABBITMQ_EXCHANGE: settings
+      RABBITMQ_SETTINGS_INPUT_QUEUE: user.settings.input
+      RABBITMQ_SETTINGS_INPUT_ROUTING_KEY: user.settings.update
+      RABBITMQ_SETTINGS_OUTPUT_ROUTING_KEY: user.settings.updated
+      IDENTITY_PROVIDER_URL: http://auth.${STACK_DOMAIN}:4682
+    ports: ["127.0.0.1:4689:3000"]
+    restart: unless-stopped
+    depends_on:
+      rabbitmq: {condition: service_started}
+      locator-postgres: {condition: service_healthy}
+
+  # A minimal apps registry serving the manifest of the gristng app (the
+  # permissions of the token Grist gets by token_exchange, ADR 052).
+  registry:
+    mem_limit: 64m
+    memswap_limit: 64m
+    image: python:3.12-alpine
+    command: ["python", "-u", "/serve.py"]
+    environment: {APP_DIR: /app, BASE_URL: "http://registry:8080"}
+    volumes:
+      - ./registry/serve.py:/serve.py:ro
+      - ${MANIFEST_DIR}:/app:ro
+    restart: unless-stopped
+
+  side-service:
+    mem_limit: 256m
+    memswap_limit: 256m
+    build: {context: "${SIDE_SERVICE_DIR}"}
+    image: grist-drive/twake-grist-side-service:dev
+    environment:
+      RABBITMQ_URL: amqp://twake:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      GRIST_URL: http://grist:8484
+      GRIST_TOKEN: ${TWAKE_ADMIN_TOKEN}
+      LDAP_REST_URL: http://ldap-rest:8081/api
+      LDAP_REST_HMAC_SERVICE_ID: twake-grist-side-service
+      LDAP_REST_HMAC_SECRET: ${LDAP_REST_HMAC_SECRET}
+      API_TOKEN: ${SIDE_SERVICE_API_TOKEN}
+      LOCATOR_URL: http://locator:3000
+      LOCATOR_TOKEN: "${LOCATOR_TOKEN}"
+      LOG_LEVEL: debug
+      RESYNC_START_DELAY_SECONDS: "0"
+      RESYNC_INTERVAL_SECONDS: "0"
+    restart: unless-stopped
+    depends_on: [rabbitmq, grist, cozy, ldap-rest, locator]
+
+volumes:
+  grist-data:
+  grist-pg:
+  cozy-couch:
+  cozy-storage:
+  locator-pg:
