@@ -1,0 +1,80 @@
+[
+  {
+    "dn": "^cn=(?<id>[^,]+),ou=groups,ou=(?<org>[^,]+),ou=b2b,dc=grist-drive,dc=test$",
+    "exchange": "b2b",
+    "events": {
+      "created": {
+        "routingKey": "b2b.group.created",
+        "payload": {
+          "organizationId": "$dn.org",
+          "id": "$dn.id",
+          "name": "$twakeDisplayName",
+          "description": "$description",
+          "color": "$twakeGroupColor",
+          "createdAt": "$twakeCreatedAt",
+          "members": {
+            "$members": {
+              "username": "$uid",
+              "email": "$mail",
+              "firstName": "$givenName",
+              "lastName": "$sn",
+              "workplaceFqdn": "$twakeWorkspaceUrl"
+            }
+          },
+          "timestamp": "$now"
+        }
+      },
+      "updated": {
+        "routingKey": "b2b.group.updated",
+        "payload": {
+          "organizationId": "$dn.org",
+          "id": "$dn.id",
+          "name": "$changed.twakeDisplayName",
+          "description": "$changed.description",
+          "color": "$changed.twakeGroupColor",
+          "timestamp": "$now"
+        }
+      },
+      "memberAdded": {
+        "routingKey": "b2b.group.member.added",
+        "payload": {
+          "organizationId": "$dn.org",
+          "id": "$dn.id",
+          "members": {
+            "$added": {
+              "username": "$uid",
+              "email": "$mail",
+              "firstName": "$givenName",
+              "lastName": "$sn",
+              "workplaceFqdn": "$twakeWorkspaceUrl"
+            }
+          },
+          "timestamp": "$now"
+        }
+      },
+      "memberRemoved": {
+        "routingKey": "b2b.group.member.removed",
+        "payload": {
+          "organizationId": "$dn.org",
+          "id": "$dn.id",
+          "members": {
+            "$removed": {
+              "username": "$uid",
+              "email": "$mail",
+              "workplaceFqdn": "$twakeWorkspaceUrl"
+            }
+          },
+          "timestamp": "$now"
+        }
+      },
+      "deleted": {
+        "routingKey": "b2b.group.deleted",
+        "payload": {
+          "organizationId": "$dn.org",
+          "id": "$dn.id",
+          "timestamp": "$now"
+        }
+      }
+    }
+  }
+]
