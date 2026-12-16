@@ -21,12 +21,28 @@ describe("the accesses Grist gives", () => {
         { email: "bob@example.com", name: "Bob Durand", role: "editors", inherited: null },
       ],
       link: "viewers",
+      sources: [],
     });
+  });
+
+  it("the members of a shared drive that holds the document, apart", () => {
+    const sources = toAccesses({
+      users: [],
+      twake_grants: [{ id: "g", source_kind: "shared_drive", name: "Équipe", members: [
+        { email: "frank@example.com", name: "Frank Garcia", role: "editors" },
+        { email: "gina@example.com", name: "", role: "viewers" },
+        { email: "x@example.com", role: "nope" },
+      ] }],
+    }).sources;
+    expect(sources).toEqual([{ id: "g", kind: "shared_drive", name: "Équipe", members: [
+      { email: "frank@example.com", name: "Frank Garcia", role: "editors" },
+      { email: "gina@example.com", name: "gina@example.com", role: "viewers" },
+    ] }]);
   });
 
   it("a closed link, and nothing from a body that is not one", () => {
     expect(toAccesses({ users: [] }).link).toBeNull();
-    expect(toAccesses(null)).toEqual({ people: [], link: null });
+    expect(toAccesses(null)).toEqual({ people: [], link: null, sources: [] });
   });
 });
 

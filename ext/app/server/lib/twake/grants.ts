@@ -222,6 +222,28 @@ export async function teamMembersOf(db: HomeDBManager, g: GrantRow): Promise<Per
   return [...(await peopleByIds(db, rows.map((r) => r.user_id))).values()];
 }
 
+/**
+ * The grants of a document with their members, for the share dialog: each
+ * member with the role of Grist she holds through the grant.
+ */
+export async function grantsWithMembers(db: HomeDBManager, docId: string) {
+  const grants = await grantsOf(db.connection.manager, { docId });
+  return Promise.all(grants.map(async (g) => {
+    const rows: { email: string, name: string, side: string }[] = await db.connection.query(
+      `SELECT l.email, u.name, CASE WHEN gu.group_id = s.team_write THEN 'write' ELSE 'read' END AS side
+        FROM twake_sources s JOIN group_users gu ON gu.group_id IN (s.team_write, s.team_read)
+        JOIN users u ON u.id = gu.user_id JOIN logins l ON l.user_id = u.id
+        WHERE s.source_kind = $1 AND s.source_id = $2 ORDER BY l.email`, [g.source_kind, g.source_id]);
+    return {
+      id: g.id, source_kind: g.source_kind, name: g.name,
+      members: rows.map((r) => ({
+        email: r.email, name: r.name || r.email,
+        role: r.side === "write" && g.role !== "reader" ? "editors" : "viewers",
+      })),
+    };
+  }));
+}
+
 /** The members a route takes: an e-mail each, the rest optional */
 export function membersParam(value: unknown): Member[] {
   if (!Array.isArray(value)) { throw new ApiError("members: a list", 400); }

@@ -123,9 +123,9 @@ test("the proof of a creation from Drive is used up once; a wrong one is refused
   assert.equal((await admin("POST", `/documents/${docId}/grants/`, { creation_proof: proof, as_of: "2026-12-10T12:00:00Z" })).status, 403);
 });
 
-test("Grist has no grants yet: none to list, none to bring in step", async () => {
-  assert.deepEqual((await admin("GET", "/grants/")).body, { results: [], next: null });
-  assert.deepEqual((await admin("POST", "/grants/members/", { source_kind: "shared_drive", source_id: "x", add: [], remove: [], at: "2026-12-10T12:00:00Z" })).body, { documents: [] });
+test("a source with no grant: no document to bring in step", async () => {
+  const none = await admin("POST", "/grants/members/", { source_kind: "shared_drive", source_id: `none-${Date.now()}`, add: [], remove: [], at: "2026-12-10T12:00:00Z" });
+  assert.deepEqual(none.body, { documents: [] });
 });
 
 test("a change made in Grist dates its field: an older gesture from Drive, delivered late, does not undo it", async () => {
