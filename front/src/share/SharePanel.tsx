@@ -110,6 +110,20 @@ export function SharePanel({ docId, me, suggest, onLoaded, onClose }: SharePanel
         onRoleChange={(m, r) => { void change(m.email!, r as Role); }}
         onRemove={(m) => { void change(m.email!, null); }}
       />
+      {accesses.sources.map((s) => (
+        <section key={s.id} aria-label={s.name}>
+          <h3 style={{ margin: "8px 0", fontSize: 14 }}>{t(`source.${s.kind}`).replace("{name}", s.name)}</h3>
+          <MemberList
+            members={s.members.map((m) => ({
+              id: `${s.id}:${m.email}`, name: m.name, email: m.email, role: m.role,
+              isCurrentUser: m.email.toLowerCase() === me.toLowerCase(), canChangeRole: false, canRemove: false,
+            }))}
+            roles={roles}
+            onRoleChange={() => {}}
+            onRemove={() => {}}
+          />
+        </section>
+      ))}
       <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <Switch
           checked={accesses.link !== null}

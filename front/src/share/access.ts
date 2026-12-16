@@ -20,10 +20,19 @@ export interface Person {
   inherited: Role | null;
 }
 
+/** A shared drive or a group that holds the document: its members are changed there, not here */
+export interface Source {
+  id: string;
+  kind: string;
+  name: string;
+  members: { email: string, name: string, role: Role }[];
+}
+
 export interface Accesses {
   people: Person[];
   /** The role anyone with the link has, null when the link is closed */
   link: Role | null;
+  sources: Source[];
 }
 
 const asRole = (r: unknown): Role | null => (r === "owners" || r === "editors" || r === "viewers" ? r : null);
@@ -31,12 +40,20 @@ const asRole = (r: unknown): Role | null => (r === "owners" || r === "editors" |
 export function toAccesses(body: any): Accesses {
   const users: any[] = Array.isArray(body?.users) ? body.users : [];
   const everyone = users.find((u) => u.email === EVERYONE);
+  const grants: any[] = Array.isArray(body?.twake_grants) ? body.twake_grants : [];
   return {
     people: users
       .filter((u) => typeof u.email === "string" && !HIDDEN.has(u.email))
       .map((u) => ({ email: u.email, name: u.name || u.email, role: asRole(u.access), inherited: asRole(u.parentAccess) }))
       .filter((p) => p.role || p.inherited),
     link: everyone ? asRole(everyone.access) : null,
+    sources: grants.map((g) => ({
+      id: String(g.id), kind: String(g.source_kind), name: g.name || "",
+      members: (Array.isArray(g.members) ? g.members : []).flatMap((m: any) => {
+        const role = asRole(m.role);
+        return typeof m.email === "string" && role ? [{ email: m.email, name: m.name || m.email, role }] : [];
+      }),
+    })),
   };
 }
 

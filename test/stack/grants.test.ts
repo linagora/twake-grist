@@ -64,6 +64,10 @@ test("S4/S6: the members of the drive get the document, a read-only member as a 
   const info = (await admin("GET", `/documents/${docId}/`)).body;
   assert.ok(info.accessors.some((a: any) => a.sub === "frank" && a.role === "editor" && a.managed));
   assert.deepEqual(info.grants.map((g: any) => g.id), [grantId]);
+  // S8: the share dialog shows them apart, to anyone who has the document, frank included
+  const dialog = await (await frank.request(`${GRIST}/twake-ui/api/documents/${docId}/accesses`)).json();
+  assert.deepEqual(dialog.twake_grants.map((g: any) => g.members.map((m: any) => `${m.email}:${m.role}`)),
+    [["frank@grist-drive.test:editors", "gina@grist-drive.test:viewers"]]);
 });
 
 test("an older list changes nothing; on the route of the grant it is refused", async () => {

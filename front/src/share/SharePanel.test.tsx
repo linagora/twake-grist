@@ -41,6 +41,17 @@ describe("the share dialog", () => {
     expect((screen.getByRole("switch") as HTMLInputElement).disabled).toBe(true);
   });
 
+  it("S8: the members of a shared drive are shown apart, and are not changed here", async () => {
+    const withDrive = { ...accesses, twake_grants: [{ id: "g", source_kind: "shared_drive", name: "Équipe",
+      members: [{ email: "frank@example.com", name: "Frank Garcia", role: "editors" }] }] };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(withDrive), { status: 200 })));
+    mount("alice@example.com");
+    await waitFor(() => expect(screen.getByText("Frank Garcia")).toBeTruthy());
+    expect(screen.getByText("Members of Équipe, changed in the shared drive")).toBeTruthy();
+    // Still one remove button: bob's
+    expect(screen.getAllByRole("button", { name: /remove|retirer/i })).toHaveLength(1);
+  });
+
   it("says when the accesses cannot be read", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 403 })));
     mount("alice@example.com");
