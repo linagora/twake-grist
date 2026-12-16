@@ -1,0 +1,109 @@
+# shortcut: private networks trusted so the instances of the stack can call each other, never in production
+safe_http:
+  trusted_private_networks: ["100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16"]
+contexts:
+  dev:
+    sharing:
+      auto_accept_trusted: true
+      auto_accept_trusted_contacts: true
+      trusted_domains: ["{{ .Env.STACK_DOMAIN }}:4680", "{{ .Env.STACK_DOMAIN }}"]
+# The instances live in the "dev" context (cozy-app-dev); the sub LemonLDAP sends
+# is the uid, equal to each instance's oidc_id.
+authentication:
+  dev:
+    disable_password_authentication: true
+    oidc:
+      client_id: IDCOZY
+      client_secret: {{ .Env.COZY_OIDC_SECRET }}
+      scope: openid profile
+      redirect_uri: http://oauthcallback.{{ .Env.STACK_DOMAIN }}:4680/oidc/redirect
+      authorize_url: http://auth.{{ .Env.STACK_DOMAIN }}:4682/oauth2/authorize
+      # Server-side calls reach LemonLDAP by its network alias, through auth-alias.
+      token_url: http://auth.{{ .Env.STACK_DOMAIN }}:4682/oauth2/token
+      userinfo_url: http://auth.{{ .Env.STACK_DOMAIN }}:4682/oauth2/userinfo
+      id_token_jwk_url: http://auth.{{ .Env.STACK_DOMAIN }}:4682/oauth2/jwks
+      userinfo_instance_field: user_name
+      userinfo_instance_suffix: .{{ .Env.STACK_DOMAIN }}:4680
+      # Grist (OIDC client grist) exchanges its id token for a token of the
+      # gristng app, for the Twake bar, the suggestions and the intents.
+      allow_app_token_exchange: true
+      app_token_exchange:
+        grist:
+          software_id: registry://gristng
+          instance_claim: workplaceFqdn
+# The share page of Grist, framed by Drive, signs in silently through the SSO.
+csp_allowlist:
+  frame: http://auth.{{ .Env.STACK_DOMAIN }}:4682
+# The local registry serves the gristng app (ADR 052: it only carries the
+# permissions of the token); everything else comes from the public registry.
+registries:
+  dev:
+    - http://registry:8080/
+    - https://apps-registry.cozycloud.cc/
+  default:
+    - http://registry:8080/
+    - https://apps-registry.cozycloud.cc/
+# The mime of the pointers of Grist: without it, no file is a pointer
+pointers:
+  mimes:
+    - application/vnd.twake.grist
+jobs:
+  workers:
+    # Publishes the events of the pointer writes: as many as the pointer
+    # workers, or the events fall behind
+    drive-events:
+      concurrency: 8
+rabbitmq:
+  enabled: true
+  nodes:
+    default:
+      enabled: true
+      url: {{ .Env.COZY_RABBITMQ_URL }}
+  exchanges:
+    # The stack publishes its file, sharing and pointer events here.
+    - name: activity
+      kind: topic
+      durable: true
+      declare_exchange: true
+    # The commands of the side service on the pointers, in batches.
+    - name: drive
+      kind: topic
+      durable: true
+      declare_exchange: true
+      queues:
+        - name: stack.drive.pointers
+          declare: true
+          declare_dlx: true
+          declare_dlq: true
+          dlx_name: stack.drive.dlx
+          dlq_name: stack.dead.letter.drive.pointers
+          dl_routing_key: drive.pointers.dead
+          prefetch: 8
+          # Instances of a batch applied at once
+          workers: 8
+          delivery_limit: 5
+          bindings:
+            - drive.pointer.batch
+            - drive.sharing.describe
+    # The groups of the organizations (ADR 066), kept as contact groups on the
+    # instances of each organization, for the share suggestions.
+    - name: b2b
+      kind: topic
+      durable: true
+      declare_exchange: false
+      queues:
+        - name: stack.b2b.group.lifecycle
+          declare: true
+          declare_dlx: true
+          declare_dlq: true
+          dlx_name: stack.b2b.dlx
+          dlq_name: stack.dead.letter.b2b.group.lifecycle
+          dl_routing_key: b2b.group.dead
+          prefetch: 8
+          delivery_limit: 5
+          bindings:
+            - b2b.group.created
+            - b2b.group.updated
+            - b2b.group.deleted
+            - b2b.group.member.added
+            - b2b.group.member.removed
