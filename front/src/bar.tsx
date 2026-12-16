@@ -1,14 +1,24 @@
 import { SdkProvider, TWAKE_BAR_HEIGHT, TwakeBar } from "@linagora/twake-bar";
-import { TwakeMuiThemeProvider } from "@linagora/twake-mui";
+import { TwakeMuiThemeProvider, useColorScheme } from "@linagora/twake-mui";
+import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { I18n } from "twake-i18n";
 
 import { fetchSession, renewSession, signedInSdk } from "./platform";
+import { followWorkplace, languageOf, reloadOnce } from "./settings";
 
-const APP = { slug: "gristng", name: "Grist", icon: "/twake-ui/static/icon.svg" };
+// shortcut: a text logo drawn here, until the designers give the one of Grist next to that of Docs
+const APP = { slug: "gristng", name: "Grist", icon: "/twake-ui/static/icon.svg", textIcon: "/twake-ui/static/grist-text.svg" };
 
 // The bar has its own locales; the page gives nothing more
 const noDict = () => ({});
+
+/** The bar takes the theme of Workplace, as Grist under it */
+const ColorSchemeSync = ({ scheme }: { scheme: "light" | "dark" }) => {
+  const { setMode } = useColorScheme();
+  useLayoutEffect(() => { setMode(scheme); }, [scheme, setMode]);
+  return null;
+};
 
 /**
  * The top bar of Twake Workplace on every page of Grist: the home of the
@@ -26,6 +36,15 @@ async function mount() {
     return null;
   });
   if (!sdk) { return; }
+  const instance = await sdk.getInstance().catch(() => null);
+  // The language and the theme of Workplace, written in Grist when they differ: shown at the next load, done once
+  if (instance) {
+    followWorkplace(instance)
+      .then((changed) => { if (changed) { reloadOnce(); } })
+      .catch((err) => console.warn("Twake: the settings of Workplace are not applied to Grist", err));
+  }
+  const scheme = instance?.colorScheme === "dark" ||
+    (instance?.colorScheme === "auto" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
 
   const style = document.createElement("style");
   // The layout of Grist is made of boxes absolutely placed at the top of the
@@ -33,14 +52,17 @@ async function mount() {
   style.textContent = `
     #twake-bar { position: fixed; top: 0; left: 0; right: 0; height: ${TWAKE_BAR_HEIGHT}; z-index: 1100; }
     body { position: fixed !important; top: ${TWAKE_BAR_HEIGHT}; left: 0; right: 0; bottom: 0; margin: 0; }
+    /* The root boxes of Grist take the height of the window: under the bar, that of the body */
+    body > div:not(#twake-bar) { max-height: 100%; }
   `;
   document.head.appendChild(style);
   const host = document.createElement("div");
   host.id = "twake-bar";
   document.body.prepend(host);
-  const lang = (document.documentElement.lang || navigator.language || "en").split("-")[0];
+  const lang = languageOf(instance?.locale) ?? (document.documentElement.lang || navigator.language || "en").split("-")[0];
   createRoot(host).render(
     <TwakeMuiThemeProvider>
+      <ColorSchemeSync scheme={scheme} />
       <I18n lang={lang} dictRequire={noDict} polyglot={null} context={null}>
         <SdkProvider client={sdk}>
           <TwakeBar app={APP} onLogOut={() => { location.assign("/logout"); }} />
