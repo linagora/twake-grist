@@ -16,6 +16,7 @@
   "standalone": true,
   "client_url_flag": "gristng.embedded-app-url",
   "service_url_flag": "gristng.embedded-app-url",
+  "magic_folder": "Grist",
   "routes": {
     "/": { "folder": "/", "index": "index.html", "public": false }
   },
