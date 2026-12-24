@@ -33,7 +33,7 @@ The extension speaks the contract of the app `twake` of Docs, so that the side s
   - `GET /twake-ui/api/documents/:id/accesses`: the accesses of a document, for anyone who has it (Grist gives them whole to owners only), with its drives and their members, and its groups by their number of members. The id may be the urlId Grist puts in its addresses;
   - `POST|PATCH|DELETE /twake-ui/api/documents/:id/grants/…`: an owner shares with a group of her organization, from Grist itself; the group is checked with the side service (`TWAKE_SIDE_SERVICE_URL`, `TWAKE_SIDE_SERVICE_TOKEN`);
   - `GET /twake-ui/api/groups/:organization/:id/member-count`: how many people a group of her organization holds, as the directory counts them through the side service, for the suggestions of the share dialog;
-  - `GET /twake-ui/share/`: the share dialog, the service of the intent SHARE that Drive frames (`frame-ancestors`: `TWAKE_SHARE_FRAME_ANCESTORS`, none when it is not set);
+  - `GET /twake-ui/share/`: the service of the intent SHARE that Drive frames (`frame-ancestors`: `TWAKE_SHARE_FRAME_ANCESTORS`, none when it is not set). It frames the document in its site with `?twake-share=1`, where the bar script opens the share dialog of Grist, and cancels the intent when the dialog closes;
   - `/twake-ui/static/`: the front (`bar.js`, `share.js`).
 
 Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login. The state of the extension (`twake_gestures`, `twake_sources`, `twake_source_members`, `twake_grants`, `twake_copies`, `twake_sites`, `twake_site_members`) is made at startup, on Postgres only.
@@ -42,14 +42,15 @@ Set `GRIST_ORG_CREATION_ANYONE=false` and `GRIST_PERSONAL_ORGS=true`: only the s
 
 ## Front
 
-`front/`: the Twake bar, loaded by Grist on all its pages (`GRIST_INCLUDE_CUSTOM_SCRIPT_URL=/twake-ui/static/bar.js`), and the share dialog, made with the share components of twake-mui. `build.sh` builds them into `ext/assets`, which the image keeps.
+`front/`: the Twake bar, loaded by Grist on all its pages (`GRIST_INCLUDE_CUSTOM_SCRIPT_URL=/twake-ui/static/bar.js`), and the page of the intent SHARE. `build.sh` builds them into `ext/assets`, which the image keeps.
 
 On the platform, the bar script also:
 
 - hides where Grist chooses the language and the theme (the theme card of the account page, the high contrast theme): Workplace chooses them, as for Docs;
-- adds the drives and groups that hold a document under the people of the share dialog of Grist ("Manage users"), on the page of a document, and for an owner, a field that shares with a group of the organization and a way to take a group away.
+- completes the share dialog of Grist ("Manage users"), on the page of a document: the drives and groups that hold the document under its people, and for an owner, a field that shares with a group of the organization and a way to take a group away;
+- on a document framed with `?twake-share=1`, opens that dialog and tells the page of the intent when it is open and when it is closed.
 
-Both rely on the test ids of Grist 1.7.23: check them on each upgrade.
+All of it relies on the test ids of Grist 1.7.23: check them on each upgrade.
 
 ## Tests
 
