@@ -94,6 +94,26 @@ export async function keepDate(manager: EntityManager, docId: string, field: Ges
   await manager.query(`UPDATE twake_gestures SET ${field} = $2 WHERE doc_id = $1`, [docId, at]);
 }
 
+/**
+ * An owner of the document, whose rights read everything about it: a direct owner, else the owner of its personal
+ * site, else a direct owner of its workspace (a team site has no owner of its own).
+ */
+export async function ownerIdOf(db: HomeDBManager, docId: string): Promise<number | null> {
+  const rows: { user_id: number }[] = await db.connection.query(
+    `SELECT user_id FROM (
+       SELECT gu.user_id, 0 AS rank FROM acl_rules a JOIN groups g ON g.id = a.group_id
+         JOIN group_users gu ON gu.group_id = g.id WHERE a.doc_id = $1 AND g.name = 'owners'
+       UNION ALL
+       SELECT o.owner_id, 1 FROM docs d JOIN workspaces w ON w.id = d.workspace_id JOIN orgs o ON o.id = w.org_id
+         WHERE d.id = $1 AND o.owner_id IS NOT NULL
+       UNION ALL
+       SELECT gu.user_id, 2 FROM docs d JOIN acl_rules a ON a.workspace_id = d.workspace_id
+         JOIN groups g ON g.id = a.group_id JOIN group_users gu ON gu.group_id = g.id
+         WHERE d.id = $1 AND g.name = 'owners'
+     ) owners ORDER BY rank, user_id LIMIT 1`, [docId]);
+  return rows[0]?.user_id ?? null;
+}
+
 /** The ids, sub, instance and e-mail of people of Grist, by id. */
 export async function peopleByIds(db: HomeDBManager, ids: number[]) {
   if (!ids.length) { return new Map<number, Person>(); }

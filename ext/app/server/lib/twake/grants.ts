@@ -1,6 +1,6 @@
 import { ApiError } from "app/common/ApiError";
 import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
-import { Person, peopleByIds } from "app/server/lib/twake/store";
+import { ownerIdOf, Person, peopleByIds } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
 import { EntityManager } from "typeorm";
@@ -263,10 +263,7 @@ export function membersParam(value: unknown): Member[] {
  * gives to anyone. Null without one.
  */
 export async function ownRoleOf(db: HomeDBManager, docId: string, userId: number): Promise<string | null> {
-  const owner: { user_id: number }[] = await db.connection.query(
-    `SELECT o.owner_id AS user_id FROM docs d JOIN workspaces w ON w.id = d.workspace_id JOIN orgs o ON o.id = w.org_id
-      WHERE d.id = $1`, [docId]);
-  const scopeUser = owner[0]?.user_id;
+  const scopeUser = await ownerIdOf(db, docId);
   if (!scopeUser) { return null; }
   const access = db.unwrapQueryResult(await db.getDocAccess({ urlId: docId, userId: scopeUser },
     { flatten: true, excludeUsersWithoutAccess: true }));

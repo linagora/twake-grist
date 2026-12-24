@@ -12,7 +12,7 @@ import {
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
 import {
-  allPeople, authorIdOf, GestureField, isNotStale, keepDate, peopleByIds, Person, useCreationProof, userIdOf,
+  allPeople, authorIdOf, GestureField, isNotStale, keepDate, ownerIdOf, peopleByIds, Person, useCreationProof, userIdOf,
 } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
@@ -34,9 +34,24 @@ interface EntryPoint {
   in_drive: boolean;
 }
 
-/** The documents a person reaches, from her personal site and from those of the people who share with her. */
-async function entryPointsOf(db: HomeDBManager, userId: number): Promise<EntryPoint[]> {
+/**
+ * The workspaces a person reaches: in the merged site (her personal site and those of the people who share with
+ * her), and in each team site she belongs to, which the merged site leaves out.
+ */
+async function workspacesOf(db: HomeDBManager, userId: number) {
   const workspaces = db.unwrapQueryResult(await db.getOrgWorkspaces({ userId, showAll: true }, 0));
+  const orgs = db.unwrapQueryResult(await db.getOrgs({ userId }));
+  for (const org of orgs.filter((o) => !o.owner)) {
+    const result = await db.getOrgWorkspaces({ userId, showAll: true }, org.id);
+    // A member of a site with nothing shared with her reaches no workspace of it
+    if (result.status === 200) { workspaces.push(...result.data!); }
+  }
+  return workspaces;
+}
+
+/** The documents a person reaches, in her personal site, in her team sites, and in the sites of others. */
+async function entryPointsOf(db: HomeDBManager, userId: number): Promise<EntryPoint[]> {
+  const workspaces = await workspacesOf(db, userId);
   const throughDrive = await inDrive(db, userId);
   const found = new Map<string, EntryPoint>();
   for (const ws of workspaces) {
@@ -67,19 +82,6 @@ async function entryPointsOf(db: HomeDBManager, userId: number): Promise<EntryPo
     }
   }
   return [...found.values()];
-}
-
-/** An owner of the document, whose rights read everything about it: a direct owner, else the owner of its personal site. */
-export async function ownerIdOf(db: HomeDBManager, docId: string): Promise<number | null> {
-  const rows: { user_id: number }[] = await db.connection.query(
-    `SELECT user_id FROM (
-       SELECT gu.user_id, 0 AS rank FROM acl_rules a JOIN groups g ON g.id = a.group_id
-         JOIN group_users gu ON gu.group_id = g.id WHERE a.doc_id = $1 AND g.name = 'owners'
-       UNION ALL
-       SELECT o.owner_id, 1 FROM docs d JOIN workspaces w ON w.id = d.workspace_id JOIN orgs o ON o.id = w.org_id
-         WHERE d.id = $1 AND o.owner_id IS NOT NULL
-     ) owners ORDER BY rank, user_id LIMIT 1`, [docId]);
-  return rows[0]?.user_id ?? null;
 }
 
 const noDocument = (res: express.Response) => res.status(404).json({ reason: "no_document" });
