@@ -78,6 +78,19 @@ async function attach(m: EntityManager, g: GrantRow, on: boolean) {
   await link(m, await roleGroupId(m, g.doc_id, groups.read), teams.read, on);
 }
 
+/** Poses the teams of a shared drive in the roles of its workspace (its members who write edit, the others view), or takes them off */
+export async function attachDriveTeams(m: EntityManager, workspaceId: number, sharingId: string, on = true) {
+  const teams = await sourceTeams(m, "shared_drive", sharingId);
+  const group = async (name: string): Promise<number> => {
+    const rows = await m.query(`SELECT g.id FROM acl_rules a JOIN groups g ON g.id = a.group_id
+      WHERE a.workspace_id = $1 AND g.name = $2`, [workspaceId, name]);
+    if (!rows.length) { throw new Error(`no ${name} group for workspace ${workspaceId}`); }
+    return rows[0].id;
+  };
+  await link(m, await group("editors"), teams.write, on);
+  await link(m, await group("viewers"), teams.read, on);
+}
+
 /** Poses the grant of a source on a document, or updates its role; true when it is new. */
 export async function poseGrant(m: EntityManager, docId: string, data: Omit<GrantRow, "id" | "doc_id">) {
   const existing: GrantRow[] = await m.query(

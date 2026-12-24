@@ -10,6 +10,8 @@ services:
     image: twake-grist:${GRIST_TAG:-dev}
     environment:
       APP_HOME_URL: http://grist.${STACK_DOMAIN}:4681
+      # The deletion of a workspace for good calls the home API of Grist, which the container reaches on itself
+      APP_HOME_INTERNAL_URL: http://localhost:8484
       GRIST_ORG_IN_PATH: "true"
       GRIST_IN_SERVICE: "true"
       GRIST_FORCE_LOGIN: "true"

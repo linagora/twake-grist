@@ -3,6 +3,7 @@ import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import { addAdminEndpoints } from "app/server/lib/twake/admin";
 import { addBrowserEndpoints } from "app/server/lib/twake/browser";
+import { addDriveEndpoints } from "app/server/lib/twake/drives";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { addSiteEndpoints, joinSite } from "app/server/lib/twake/sites";
 import { asOfParam } from "app/server/lib/twake/store";
@@ -69,6 +70,7 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
 
   // The members of a large organization are written in one call
   addSiteEndpoints(app, [requireAdminToken(process.env.TWAKE_ADMIN_TOKEN), express.json({ limit: "20mb" })], db);
+  addDriveEndpoints(gristServer, app, admin);
 
   addBrowserEndpoints(gristServer, app, publisher);
 }

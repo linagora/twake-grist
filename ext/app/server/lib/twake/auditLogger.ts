@@ -3,6 +3,7 @@ import { AuditEventAction } from "app/server/lib/AuditEvent";
 import { AuditEventProperties, IAuditLogger } from "app/server/lib/IAuditLogger";
 import log from "app/server/lib/log";
 import { RequestOrSession } from "app/server/lib/sessionUtils";
+import { drivePlacementOf } from "app/server/lib/twake/drives";
 import {
   accessChangesOfAudit, changedAccessOf, CloudEvent, documentEventOfAudit, EVENT_TYPES, makeEvent,
 } from "app/server/lib/twake/events";
@@ -47,7 +48,10 @@ export function createTwakeAuditLogger(db: HomeDBManager, publisher: Publisher):
       await db.connection.query(`DELETE FROM twake_grants WHERE doc_id = $1`, [doc.data.id]);
     }
     if (doc) {
-      const data = doc.type === EVENT_TYPES.documentCreated && actor ? { ...doc.data, creator: actor } : doc.data;
+      const created = doc.type === EVENT_TYPES.documentCreated;
+      // Made in the workspace of a drive: its pointer goes at the root of the drive
+      const placement = created ? await drivePlacementOf(db, doc.data.id) : null;
+      const data = { ...doc.data, ...(created && actor ? { creator: actor } : {}), ...(placement ? { placement } : {}) };
       return [makeEvent(doc.type, data, at())];
     }
     const relinked = changedAccessOf(properties.action, properties.details);
