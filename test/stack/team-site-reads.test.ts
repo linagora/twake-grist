@@ -15,7 +15,7 @@ const api = async (who: Browser, method: string, path: string, body?: unknown) =
   return { status: res.status, body: await res.json().catch(() => null) };
 };
 const admin = async (method: string, path: string, body?: unknown) => {
-  const res = await fetch(`${GRIST}/twake${path}`, {
+  const res = await fetch(`${GRIST}/twake-service${path}`, {
     method, headers: { ...ADMIN, "content-type": "application/json" }, body: body && JSON.stringify(body),
   });
   return { status: res.status, body: await res.json().catch(() => null) };

@@ -36,7 +36,7 @@ async function start() {
   root.unmount();
   const frame = document.createElement("iframe");
   frame.title = "Grist";
-  frame.src = `/twake-ui/open/${encodeURIComponent(data.externalId)}?${SHARE_PARAM}=1`;
+  frame.src = `/twake/open/${encodeURIComponent(data.externalId)}?${SHARE_PARAM}=1`;
   frame.setAttribute("style", "border:0;width:100%;height:100vh;display:block");
   document.body.append(frame);
   let ended = false;

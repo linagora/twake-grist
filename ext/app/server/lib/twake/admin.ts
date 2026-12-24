@@ -101,7 +101,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
    * by their instance (`instances`, the owner of an instance), keyed as asked.
    * With `within`, only that document, and `others` lists it when it is not one.
    */
-  app.post("/twake/entry-points/", ...admin, expressWrap(async (req, res) => {
+  app.post("/twake-service/entry-points/", ...admin, expressWrap(async (req, res) => {
     const list = (v: unknown) => v === undefined ? [] : v;
     const people: unknown = list(req.body?.people);
     const instances: unknown = list(req.body?.instances);
@@ -128,7 +128,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   }));
 
   // A document, its owners and the people who have it, with their sub and instance
-  app.get("/twake/documents/:docId/", ...admin, expressWrap(async (req, res) => {
+  app.get("/twake-service/documents/:docId/", ...admin, expressWrap(async (req, res) => {
     const docId = req.params.docId;
     const ownerId = await ownerIdOf(db(), docId);
     if (!ownerId) { return noDocument(res); }
@@ -170,7 +170,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
    * up. When the pointer landed in a shared drive, the grant of that drive is
    * posed: its members get the document through the teams of the drive.
    */
-  app.post("/twake/documents/:docId/grants/", ...admin, expressWrap(async (req, res) => {
+  app.post("/twake-service/documents/:docId/grants/", ...admin, expressWrap(async (req, res) => {
     const docId = req.params.docId;
     if (!await ownerIdOf(db(), docId)) { return noDocument(res); }
     const proof = req.body?.creation_proof;
@@ -188,7 +188,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     res.status(created ? 201 : 200).json(grantOf(grant));
   }));
 
-  app.delete("/twake/documents/:docId/grants/:grantId/", ...admin, expressWrap(async (req, res) => {
+  app.delete("/twake-service/documents/:docId/grants/:grantId/", ...admin, expressWrap(async (req, res) => {
     const found = (await grantsOf(db().connection.manager, { docId: req.params.docId }))
       .find((g) => g.id === req.params.grantId);
     if (!found) { return res.status(404).json({ reason: "no_grant" }); }
@@ -199,13 +199,13 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     res.status(204).end();
   }));
 
-  app.get("/twake/grants/", ...admin, expressWrap(async (req, res) => {
+  app.get("/twake-service/grants/", ...admin, expressWrap(async (req, res) => {
     const kind = typeof req.query.source_kind === "string" ? req.query.source_kind : undefined;
     const id = typeof req.query.source_id === "string" ? req.query.source_id : undefined;
     res.json({ results: (await grantsOf(db().connection.manager, { kind, id })).map(grantOf), next: null });
   }));
 
-  app.get("/twake/grants/:grantId/", ...admin, expressWrap(async (req, res) => {
+  app.get("/twake-service/grants/:grantId/", ...admin, expressWrap(async (req, res) => {
     const found = await grantById(db().connection.manager, req.params.grantId);
     if (!found) { return res.status(404).json({ reason: "no_grant" }); }
     res.json(grantOf(found));
@@ -226,7 +226,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   };
 
   // The complete list of the members of the source of a grant, read at as_of; 409 when a newer one was given
-  app.put("/twake/grants/:grantId/members/", ...admin, expressWrap(async (req, res) => {
+  app.put("/twake-service/grants/:grantId/members/", ...admin, expressWrap(async (req, res) => {
     const found = await grantById(db().connection.manager, req.params.grantId);
     if (!found) { return res.status(404).json({ reason: "no_grant" }); }
     const change = await db().connection.transaction((m) =>
@@ -236,13 +236,13 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   }));
 
   // The members of a source: the complete list (PUT, at as_of) or who joined and who left (POST, at at)
-  app.put("/twake/grants/members/", ...admin, expressWrap(async (req, res) => {
+  app.put("/twake-service/grants/members/", ...admin, expressWrap(async (req, res) => {
     const { kind, id } = sourceParam(req.body);
     const change = await db().connection.transaction((m) =>
       writeMembers(db(), m, kind, id, membersParam(req.body?.members), asOfParam(req.body?.as_of)));
     res.json({ documents: await reportsOf(kind, id, change) });
   }));
-  app.post("/twake/grants/members/", ...admin, expressWrap(async (req, res) => {
+  app.post("/twake-service/grants/members/", ...admin, expressWrap(async (req, res) => {
     const { kind, id } = sourceParam(req.body);
     const change = await db().connection.transaction((m) => changeMembers(db(), m, kind, id,
       { add: membersParam(req.body?.add ?? []), remove: membersParam(req.body?.remove ?? []) }, asOfParam(req.body?.at)));
@@ -250,7 +250,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   }));
 
   // Grist gives the accesses of the teams itself: there is nothing to recompute
-  app.post("/twake/grants/recompute/", ...admin, (_req, res) => {
+  app.post("/twake-service/grants/recompute/", ...admin, (_req, res) => {
     res.json({ documents: 0, restored: 0, removed: 0, next: null });
   });
 
@@ -261,7 +261,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
    * Grist reads the source with a permit for it alone, and imports it as her.
    * 404 when the source is gone, 403 when she may not read it.
    */
-  app.post("/twake/documents/:docId/copies/", ...admin, expressWrap(async (req, res) => {
+  app.post("/twake-service/documents/:docId/copies/", ...admin, expressWrap(async (req, res) => {
     const sourceId = req.params.docId;
     const key = typeof req.body?.key === "string" && req.body.key ? req.body.key : null;
     if (!key) { throw new ApiError("key is required", 400); }
@@ -292,7 +292,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   }));
 
   // Every person the Workplace knows, for the night pass
-  app.get("/twake/users/", ...admin, expressWrap(async (_req, res) => {
+  app.get("/twake-service/users/", ...admin, expressWrap(async (_req, res) => {
     res.json({ results: await allPeople(db()), next: null });
   }));
 
@@ -360,7 +360,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
    * 403 when Grist refuses it to her or she is not known on her instance, 404
    * when the document is not there.
    */
-  app.post("/twake/documents/:docId/gestures/apply/", ...admin, expressWrap(async (req, res) => {
+  app.post("/twake-service/documents/:docId/gestures/apply/", ...admin, expressWrap(async (req, res) => {
     const docId = req.params.docId;
     if (req.body?.field === "move") { return moveGesture(req, res); }
     const gesture = GESTURES[req.body?.field];

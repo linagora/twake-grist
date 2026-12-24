@@ -27,7 +27,7 @@ let grantId: string;
 const json = { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" };
 const reads = async (who: Browser) => (await who.request(`${GRIST}/o/docs/api/docs/${docId}`, { headers: json })).status;
 const share = (who: Browser, body: unknown) =>
-  who.request(`${GRIST}/twake-ui/api/documents/${docId}/grants`, { method: "POST", headers: json, body: JSON.stringify(body) });
+  who.request(`${GRIST}/twake/api/documents/${docId}/grants`, { method: "POST", headers: json, body: JSON.stringify(body) });
 
 before(async () => {
   await bob.login(`${GRIST}/`, "bob");
@@ -57,7 +57,7 @@ test("only an owner shares with a group, and only with a group of her organizati
   assert.equal((await share(alice, { organization_id: "beta", external_id: groupId, role: "viewers" })).status, 403);
   assert.equal((await share(alice, { organization_id: "acme", external_id: "no-such-group", role: "viewers" })).status, 400);
   // Changed or taken away from Grist itself only
-  const url = `${GRIST}/twake-ui/api/documents/${docId}/grants/${grantId}`;
+  const url = `${GRIST}/twake/api/documents/${docId}/grants/${grantId}`;
   const notFromGrist = { "content-type": "application/json", origin: GRIST };
   assert.equal((await alice.request(url, { method: "PATCH", headers: notFromGrist, body: JSON.stringify({ role: "editors" }) })).status, 403);
   assert.equal((await alice.request(url, { method: "DELETE", headers: notFromGrist })).status, 403);
@@ -65,7 +65,7 @@ test("only an owner shares with a group, and only with a group of her organizati
 
 test("the share dialog asks how many people a group of her organization holds, as the directory counts them", async () => {
   const count = (who: Browser, org: string, id: string) =>
-    who.request(`${GRIST}/twake-ui/api/groups/${encodeURIComponent(org)}/${encodeURIComponent(id)}/member-count`, { headers: json });
+    who.request(`${GRIST}/twake/api/groups/${encodeURIComponent(org)}/${encodeURIComponent(id)}/member-count`, { headers: json });
   const inDirectory = ldap("GET", `/v1/organizations/acme/groups/${groupId}/members?limit=1&page=1`).pagination.total;
   const res = await count(alice, "acme", groupId);
   assert.equal(res.status, 200);
@@ -73,11 +73,11 @@ test("the share dialog asks how many people a group of her organization holds, a
   // Not a group of her organization: the directory of another one is not hers to read
   assert.equal((await count(alice, "beta", groupId)).status, 403);
   assert.equal((await count(alice, "acme", "no-such-group")).status, 404);
-  assert.equal((await new Browser().request(`${GRIST}/twake-ui/api/groups/acme/${groupId}/member-count`)).status, 401);
+  assert.equal((await new Browser().request(`${GRIST}/twake/api/groups/acme/${groupId}/member-count`)).status, 401);
 });
 
 test("the accesses give a group by its number of members, not by who they are", async () => {
-  const accesses = await (await bob.request(`${GRIST}/twake-ui/api/documents/${docId}/accesses`)).json();
+  const accesses = await (await bob.request(`${GRIST}/twake/api/documents/${docId}/accesses`)).json();
   const group = accesses.twake_grants.find((g: any) => g.id === grantId);
   assert.deepEqual(group.members, []);
   assert.equal(group.member_count, 3);
@@ -94,11 +94,11 @@ test("G2/G3: frank joins the group in the directory and gets the document; erin 
 });
 
 test("G6/G7: alice makes the group editors, then takes it away: its members lose the document", async () => {
-  const patched = await alice.request(`${GRIST}/twake-ui/api/documents/${docId}/grants/${grantId}`,
+  const patched = await alice.request(`${GRIST}/twake/api/documents/${docId}/grants/${grantId}`,
     { method: "PATCH", headers: json, body: JSON.stringify({ role: "editors" }) });
   assert.equal(patched.status, 200);
   await eventually(() => pointerOf("bob", docId)?.role === "editor");
-  const removed = await alice.request(`${GRIST}/twake-ui/api/documents/${docId}/grants/${grantId}`, { method: "DELETE", headers: json });
+  const removed = await alice.request(`${GRIST}/twake/api/documents/${docId}/grants/${grantId}`, { method: "DELETE", headers: json });
   assert.equal(removed.status, 204);
   await eventually(() => pointerOf("bob", docId) === undefined && pointerOf("frank", docId) === undefined, 20000);
   assert.equal(await reads(bob), 403);
@@ -121,6 +121,6 @@ test("G8: the administrator deletes a group: its members lose the document, its 
   ldap("DELETE", `/v1/organizations/acme/groups/${sales}`);
   await eventually(() => pointerOf("bob", docId) === undefined, 20000);
   assert.equal(await reads(bob), 403);
-  const accesses = await (await alice.request(`${GRIST}/twake-ui/api/documents/${docId}/accesses`)).json();
+  const accesses = await (await alice.request(`${GRIST}/twake/api/documents/${docId}/accesses`)).json();
   assert.ok(!accesses.twake_grants.some((g: any) => g.id === salesGrant));
 });
