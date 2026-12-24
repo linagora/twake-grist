@@ -1,4 +1,13 @@
-import { GROUP, groupOfSuggestion } from "./SharePanel";
+import type { Group } from "./access";
+
+/** A suggested group carries its directory entry in its id: `group:<organization>:<id in the directory>` */
+export const GROUP = "group:";
+export const groupOfSuggestion = (m: { id: string, name?: string }): Group | null => {
+  if (!m.id.startsWith(GROUP)) { return null; }
+  const [organizationId, ...rest] = m.id.slice(GROUP.length).split(":");
+  const externalId = rest.join(":");
+  return organizationId && externalId ? { organizationId, externalId, name: m.name ?? externalId } : null;
+};
 
 /** A suggestion of `GET /contacts/suggest` of the Workplace: a person, or a group of the organization */
 export interface ApiSuggestion {

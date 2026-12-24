@@ -5,8 +5,24 @@ import { createRoot } from "react-dom/client";
 import { I18n } from "twake-i18n";
 
 import { watchShareDialog } from "./gristShare";
-import { fetchSession, renewSession, signedInSdk } from "./platform";
+import { fetchSession, renewSession, type SessionResult, signedInSdk } from "./platform";
 import { followWorkplace, HIDDEN_PICKERS, languageOf, reloadOnce } from "./settings";
+import { memberCount } from "./share/access";
+import { t } from "./share/i18n";
+import { type ApiSuggestion, type SuggestedMember, toSuggestions, withDirectoryCounts } from "./share/suggestions";
+
+/** The groups of the organization the Workplace suggests, for the share dialog of Grist; none off the platform */
+function groupSuggester(result: SessionResult) {
+  if (result.kind !== "ready") { return undefined; }
+  const membersLabel = (n: number) => t("group.members").replace("{n}", String(n));
+  // Signed in at the first suggestion: the dialog does not wait for the token exchange
+  return async (text: string): Promise<SuggestedMember[]> => {
+    const sdk = await signedInSdk(result.session);
+    const res = await sdk.fetchJSON<{ data: ApiSuggestion[] }>(`/contacts/suggest?q=${encodeURIComponent(text)}&limit=10`);
+    const groups = toSuggestions(res.data, membersLabel).filter((s) => s.isGroup);
+    return withDirectoryCounts(groups, memberCount, membersLabel);
+  };
+}
 
 // shortcut: a text logo drawn here, until the designers give the one of Grist next to that of Docs
 const APP = { slug: "gristng", name: "Grist", icon: "/twake-ui/static/icon.svg", textIcon: "/twake-ui/static/grist-text.svg" };
@@ -59,7 +75,7 @@ async function mount() {
     ${instance ? `${HIDDEN_PICKERS} { display: none !important; }` : ""}
   `;
   document.head.appendChild(style);
-  watchShareDialog(document);
+  watchShareDialog(document, { suggestGroups: groupSuggester(result) });
   const host = document.createElement("div");
   host.id = "twake-bar";
   document.body.prepend(host);

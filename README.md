@@ -47,7 +47,7 @@ Set `GRIST_ORG_CREATION_ANYONE=false` and `GRIST_PERSONAL_ORGS=true`: only the s
 On the platform, the bar script also:
 
 - hides where Grist chooses the language and the theme (the theme card of the account page, the high contrast theme): Workplace chooses them, as for Docs;
-- adds the drives and groups that hold a document, read only, under the people of the share dialog of Grist ("Manage users"), on the page of a document.
+- adds the drives and groups that hold a document under the people of the share dialog of Grist ("Manage users"), on the page of a document, and for an owner, a field that shares with a group of the organization and a way to take a group away.
 
 Both rely on the test ids of Grist 1.7.23: check them on each upgrade.
 
