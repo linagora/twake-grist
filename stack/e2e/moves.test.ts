@@ -37,7 +37,7 @@ const readsSoon = async (who: Browser, expected: number, ms = 20000) => {
   }
   return status;
 };
-const info = async () => (await fetch(`${GRIST}/twake/documents/${docId}/`, { headers: ADMIN })).json();
+const info = async () => (await fetch(`${GRIST}/twake-service/documents/${docId}/`, { headers: ADMIN })).json();
 const roleOf = async (sub: string) => (await info()).accessors.find((a: any) => a.sub === sub)?.role;
 const inAcme = () => pointers("acme").find((p) => p.externalId === docId && !p.trashed);
 

@@ -17,8 +17,8 @@ import * as express from "express";
 export function requireAdminToken(token: string | undefined): express.RequestHandler {
   const expected = token ? Buffer.from(`Bearer ${token}`) : null;
   return (req, res, next) => {
-    // Grist serves every route under /o/<org>/ too, and rewrites req.url: an ingress that hides /twake/ sees only the path as sent
-    if (!req.originalUrl.startsWith("/twake/")) {
+    // Grist serves every route under /o/<org>/ too, and rewrites req.url: an ingress that hides /twake-service/ sees only the path as sent
+    if (!req.originalUrl.startsWith("/twake-service/")) {
       res.status(404).json({ error: "not found" });
       return;
     }
@@ -43,12 +43,12 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
 
   addAdminEndpoints(gristServer, app, admin, db, publisher);
 
-  app.get("/twake/health", (_req, res) => {
+  app.get("/twake-service/health", (_req, res) => {
     res.json({ ok: true });
   });
 
   // A person of the Workplace, made before she ever opens Grist, and known by her sub and instance after
-  app.post("/twake/users/", ...admin, expressWrap(async (req, res) => {
+  app.post("/twake-service/users/", ...admin, expressWrap(async (req, res) => {
     const email = requiredString(req.body, "email");
     const sub = requiredString(req.body, "sub");
     // Dated by the event; without a date, at the epoch: she only joins a site that has no dated change about her

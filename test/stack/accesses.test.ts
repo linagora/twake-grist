@@ -19,7 +19,7 @@ before(async () => {
   assert.equal(res.status, 200);
 });
 
-const read = (who: Browser) => who.request(`${GRIST}/twake-ui/api/documents/${docId}/accesses`);
+const read = (who: Browser) => who.request(`${GRIST}/twake/api/documents/${docId}/accesses`);
 
 test("P9: a viewer reads every access of the document, not only her own", async () => {
   const res = await read(erin);
@@ -30,7 +30,7 @@ test("P9: a viewer reads every access of the document, not only her own", async 
 
 test("the document named as in the address of Grist, by the start of its id, gives the same accesses", async () => {
   const short = docId.slice(0, 12);
-  const [full, byUrl] = await Promise.all([read(erin), erin.request(`${GRIST}/twake-ui/api/documents/${short}/accesses`)]);
+  const [full, byUrl] = await Promise.all([read(erin), erin.request(`${GRIST}/twake/api/documents/${short}/accesses`)]);
   assert.equal(byUrl.status, 200);
   assert.deepEqual(await byUrl.json(), await full.json());
 });
@@ -56,7 +56,7 @@ test("the public link gives no read of the accesses: dave reads the document, no
 
 test("someone without the document reads nothing", async () => {
   assert.notEqual((await read(dave)).status, 200);
-  assert.equal((await fetch(`${GRIST}/twake-ui/api/documents/${docId}/accesses`)).status, 401);
+  assert.equal((await fetch(`${GRIST}/twake/api/documents/${docId}/accesses`)).status, 401);
 });
 
 test("a viewer still cannot change them: Grist refuses", async () => {

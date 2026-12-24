@@ -51,14 +51,14 @@
     {
       "action": "SHARE",
       "type": ["application/vnd.twake.grist"],
-      "href": "/twake-ui/share/"
+      "href": "/twake/share/"
     }
   ],
   "pointers": [
     {
       "mime": "application/vnd.twake.grist",
-      "open": "/twake-ui/open/{externalId}",
-      "create": "/twake-ui/new?instance={instance}&dir_id={dirId}"
+      "open": "/twake/open/{externalId}",
+      "create": "/twake/new?instance={instance}&dir_id={dirId}"
     }
   ]
 }
