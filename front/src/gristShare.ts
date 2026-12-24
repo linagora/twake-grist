@@ -144,11 +144,66 @@ export function renderGroupField(doc: Document, docId: string, suggest: GroupSug
   return field;
 }
 
+export interface Contact { email: string, name: string }
+
+export type ContactFinder = (text: string) => Promise<Contact[]>;
+
+/**
+ * The contacts of the person, offered above the e-mail field of the share dialog of Grist, which offers only the
+ * people who already have the document. Picking one writes her e-mail in the field, as typing it would: Grist goes
+ * on from there. Returns the function that removes them.
+ */
+export function offerContacts(doc: Document, input: HTMLInputElement, find: ContactFinder) {
+  const list = el(doc, "ul", "list-style:none;margin:4px 0;padding:0;font-size:13px");
+  list.setAttribute("data-twake-contacts", "");
+  list.setAttribute("role", "listbox");
+  list.setAttribute("aria-label", t("contacts"));
+  // Above the field, aligned with it: the menu of Grist opens under it, over anything placed there
+  const field = input.closest<HTMLElement>(".test-um-member-new") ?? input;
+  field.before(list);
+  const { marginLeft, marginRight } = doc.defaultView?.getComputedStyle(field) ?? {};
+  Object.assign(list.style, { marginLeft, marginRight });
+  let asked = 0;
+  let writing = false;
+  const onInput = () => {
+    if (writing) { return; }
+    const text = input.value.trim();
+    const mine = ++asked;
+    list.replaceChildren();
+    if (text.length < 2) { return; }
+    find(text).then((contacts) => {
+      if (mine !== asked) { return; }
+      for (const c of contacts) {
+        const item = el(doc, "li", "");
+        const button = el(doc, "button", "width:100%;text-align:left;padding:4px 8px;background:none;border:0;cursor:pointer",
+          c.name === c.email ? c.email : `${c.name} (${c.email})`) as HTMLButtonElement;
+        button.type = "button";
+        button.setAttribute("role", "option");
+        button.addEventListener("click", () => {
+          // The setter of the prototype, which the observable of Grist listens to through the input event
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, c.email);
+          writing = true;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          writing = false;
+          list.replaceChildren();
+          input.focus();
+        });
+        item.append(button);
+        list.append(item);
+      }
+    }, () => list.replaceChildren());
+  };
+  input.addEventListener("input", onInput);
+  return () => { input.removeEventListener("input", onInput); list.remove(); };
+}
+
 export interface WatchOptions {
   /** The groups the Workplace suggests; without it, the drives and groups are only shown */
   suggestGroups?: GroupSuggester;
   docIdOf?: () => string | null;
   load?: (docId: string) => Promise<Accesses>;
+  /** The contacts of the person, from the Workplace; without it, Grist offers only who has the document */
+  findContacts?: ContactFinder;
   removeGroup?: (docId: string, grantId: string) => Promise<unknown>;
 }
 
@@ -186,6 +241,8 @@ export function watchShareDialog(doc: Document, options: WatchOptions = {}) {
     if (!docId) { return; }
     done.add(members);
     show(members, docId);
+    const input = doc.querySelector<HTMLInputElement>(".test-um-member-new input");
+    if (input && options.findContacts) { offerContacts(doc, input, options.findContacts); }
   };
   const observer = new MutationObserver(decorate);
   observer.observe(doc.body, { childList: true, subtree: true });

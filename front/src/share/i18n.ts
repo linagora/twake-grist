@@ -15,6 +15,7 @@ const WORDS: Record<string, Record<string, string>> = {
     "group.remove": "Stop sharing with {name}",
     "group.refused": "The group could not be added.",
     "group.unavailable": "The groups cannot be read now.",
+    "contacts": "Your contacts",
   },
   fr: {
     "role.viewers": "Lecteur",
@@ -31,6 +32,7 @@ const WORDS: Record<string, Record<string, string>> = {
     "group.remove": "Ne plus partager avec {name}",
     "group.refused": "Le groupe n'a pas pu être ajouté.",
     "group.unavailable": "Les groupes ne peuvent pas être lus pour le moment.",
+    "contacts": "Vos contacts",
   },
 };
 
