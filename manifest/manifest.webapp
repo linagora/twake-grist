@@ -57,7 +57,7 @@
   "pointers": [
     {
       "mime": "application/vnd.twake.grist",
-      "open": "/doc/{externalId}",
+      "open": "/twake-ui/open/{externalId}",
       "create": "/twake-ui/new?instance={instance}&dir_id={dirId}"
     }
   ]
