@@ -1,7 +1,7 @@
 import { ApiError } from "app/common/ApiError";
 import { docSessionFromRequest, makeExceptionalDocSession } from "app/server/lib/DocSession";
 import { GristServer } from "app/server/lib/GristServer";
-import { homeWorkspace } from "app/server/lib/twake/store";
+import { documentHomeOf } from "app/server/lib/twake/store";
 import { createTmpDir, globalUploadSet } from "app/server/lib/uploads";
 
 import * as fse from "fs-extra";
@@ -10,7 +10,7 @@ import * as path from "path";
 /**
  * Copies a document for a person, as "Duplicate" does it in Grist: a frozen
  * copy of its file, taken as the download of an owner takes it, imported in the
- * Home workspace of her personal site, as her. Returns the id of the copy.
+ * workspace her documents made from Drive go to, as her. Returns the id of the copy.
  *
  * shortcut: the file is read by this server, which must run the document (a home server that runs documents too,
  * as a single Grist does); with separate doc workers, the copy must go through the worker of the source. Upgrade then.
@@ -33,11 +33,7 @@ export async function copyDocument(gristServer: GristServer, sourceId: string, u
       throw new ApiError("the access rules of the document keep part of it from her", 403);
     }
   }
-  const personal = email ? (await db.getUserByLogin(email)).personalOrg : null;
-  if (!personal) { throw new ApiError("no personal site", 403); }
-  const workspaces = db.unwrapQueryResult(await db.getOrgWorkspaces({ userId }, personal.id));
-  const home = homeWorkspace(workspaces);
-  if (!home) { throw new ApiError("no workspace in the personal site", 403); }
+  const home = await documentHomeOf(db, userId);
 
   const storage = docManager.storageManager;
   let frozen: string;
@@ -59,7 +55,7 @@ export async function copyDocument(gristServer: GristServer, sourceId: string, u
   // A request of this server to itself: Grist reads its address for its telemetry
   const socket = { remoteAddress: "127.0.0.1" };
   const created = await docManager.importDocToWorkspace({ userId, headers: {}, socket, connection: socket } as any, {
-    userId, uploadId, documentName: title, workspaceId: home.id,
+    userId, uploadId, documentName: title, workspaceId: home,
   });
   return created.id;
 }

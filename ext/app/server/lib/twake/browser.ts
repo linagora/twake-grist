@@ -11,7 +11,8 @@ import {
 import { EVENT_TYPES, makeEvent, parsePlacement } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { sessionReply } from "app/server/lib/twake/session";
-import { homeWorkspace, keepCreationProof, ownerIdOf } from "app/server/lib/twake/store";
+import { isSiteMember, organizationOfDoc, siteOf } from "app/server/lib/twake/sites";
+import { documentHomeOf, keepCreationProof, ownerIdOf } from "app/server/lib/twake/store";
 
 import { createHash, randomBytes, randomUUID } from "crypto";
 import * as express from "express";
@@ -160,7 +161,14 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     const externalId = String(req.body?.external_id ?? "");
     const role = ROLE_OF_GROUP[req.body?.role];
     if (!organizationId || !externalId || !role) { throw new ApiError("organization_id, external_id and role", 400); }
-    if (user?.options?.ssoExtraInfo?.organizationId !== organizationId) {
+    // The organization of the site of the document; in a personal site, that of its owner
+    const ofSite = await organizationOfDoc(db(), docId);
+    const ofDocument = ofSite ?? user?.options?.ssoExtraInfo?.organizationId;
+    // Only a member of the site of the organization reaches its groups: not a guest of the site, by an e-mail typed,
+    // nor someone who left the organization since her login
+    const site = ofDocument ? await siteOf(db(), ofDocument) : null;
+    const inSite = !site || await isSiteMember(db(), site.org_id, user?.loginEmail ?? "");
+    if (ofDocument !== organizationId || !inSite) {
       throw new ApiError("a group of another organization cannot be shared with", 403);
     }
     if (!await groupExists(organizationId, externalId)) { throw new ApiError("unknown group", 400); }
@@ -226,6 +234,23 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     res.status(reply.status).json(reply.body);
   }));
 
+  /**
+   * The address a pointer opens: the document in its site. Grist sends `/doc/<id>` to the merged site, which finds
+   * no document of a team site by the short id it redirects to. Without access, Grist's own page says so.
+   */
+  app.get(`${BROWSER_PREFIX}/open/:docId`, userId, expressWrap(async (req, res) => {
+    if (!signedIn(db(), req)) {
+      const next = new URL(req.originalUrl, gristServer.getHomeUrl(req));
+      return res.redirect(await gristServer.getSigninUrl(req, { nextUrl: next }));
+    }
+    const doc = await db().getDoc({ urlId: req.params.docId, userId: (req as RequestWithLogin).userId! })
+      .catch(() => null);
+    const url = new URL(doc ? await gristServer.getResourceUrl(doc) : `/doc/${encodeURIComponent(req.params.docId)}`,
+      gristServer.getHomeUrl(req));
+    url.search = new URL(req.originalUrl, "http://x").search;
+    res.redirect(url.href);
+  }));
+
   app.get(`${BROWSER_PREFIX}/new`, userId, expressWrap(async (req, res) => {
     if (!signedIn(db(), req)) {
       const next = new URL(req.originalUrl, gristServer.getHomeUrl(req));
@@ -234,8 +259,8 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     res.type("html").send(NEW_PAGE);
   }));
 
-  // "Create > Grist" in a folder of Drive: a document in the Home workspace of
-  // the person, whose pointer goes in that folder
+  // "Create > Grist" in a folder of Drive: a document in the workspace of the person in the site of her organization,
+  // or in her personal site, whose pointer goes in that folder
   app.post(`${BROWSER_PREFIX}/api/documents`, userId, express.json(), expressWrap(async (req, res) => {
     if (!trustOrigin(req) || req.headers["x-requested-with"] !== "XMLHttpRequest") {
       throw new ApiError("not from Grist itself", 403);
@@ -244,18 +269,14 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     const placement = parsePlacement(req.body?.instance, req.body?.dir_id);
     if (!placement) { throw new ApiError("instance and dir_id are required", 400); }
     const mreq = req as RequestWithLogin;
-    const email = mreq.user?.loginEmail;
-    const user = email ? await db().getUserByLogin(email) : null;
-    if (!user?.personalOrg) { throw new ApiError("no personal site", 403); }
     const scope = { userId: mreq.userId! };
-    const workspaces = db().unwrapQueryResult(await db().getOrgWorkspaces(scope, user.personalOrg.id));
-    const home = homeWorkspace(workspaces);
-    if (!home) { throw new ApiError("no workspace in the personal site", 403); }
-    const doc =db().unwrapQueryResult(await db().addDocument(scope, home.id, { name: NEW_DOCUMENT_NAME }));
+    const home = await documentHomeOf(db(), mreq.userId!);
+    const doc = db().unwrapQueryResult(await db().addDocument(scope, home, { name: NEW_DOCUMENT_NAME }));
+    const user = mreq.user;
     // The proof that this creation asked for a pointer in that folder: the grant of a shared drive takes it
     const proof = randomBytes(32).toString("base64url");
     await keepCreationProof(db(), doc.id, proof);
-    const creator = user.options?.ssoExtraInfo?.sub;
+    const creator = user?.options?.ssoExtraInfo?.sub;
     await publisher.publish(makeEvent(EVENT_TYPES.documentCreated,
       { id: doc.id, title: doc.name, ...(creator ? { creator } : {}), placement: { ...placement, proof } },
       { id: randomUUID(), now: new Date(), actor: creator }))
