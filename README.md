@@ -38,7 +38,7 @@ The extension speaks the contract of the app `twake` of Docs, so that the side s
 
 Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login. The state of the extension (`twake_gestures`, `twake_sources`, `twake_source_members`, `twake_grants`, `twake_copies`, `twake_sites`, `twake_site_members`) is made at startup, on Postgres only.
 
-Set `GRIST_ORG_CREATION_ANYONE=false` and `GRIST_PERSONAL_ORGS=true`: only the side service makes team sites, and a personal account keeps her personal site. Leave `GRIST_SINGLE_ORG` unset.
+Set `GRIST_DEFAULT_EMAIL=admin@twake.app`, an account nobody signs in with, which owns every site. Set `GRIST_ORG_CREATION_ANYONE=false` and `GRIST_PERSONAL_ORGS=true`: only the side service makes team sites, and a personal account keeps her personal site. Leave `GRIST_SINGLE_ORG` unset.
 
 ## Front
 
