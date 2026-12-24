@@ -62,13 +62,7 @@ export function toAccesses(body: any): Accesses {
   };
 }
 
-/** The delta of Grist for one person (or the link): a role, or null to take it back */
-export const deltaOf = (email: string, role: Role | null) => ({ delta: { users: { [email]: role } } });
-
 const headers = { "content-type": "application/json", "x-requested-with": "XMLHttpRequest", accept: "application/json" };
-
-/** The API of Grist through the merged site of the person: it reaches the documents shared with her too */
-const API = "/o/docs/api";
 
 export class AccessError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
@@ -89,9 +83,6 @@ async function call(fetchImpl: typeof fetch, method: string, url: string, body?:
 export const loadAccesses = async (docId: string, fetchImpl: typeof fetch = fetch) =>
   toAccesses(await call(fetchImpl, "GET", `/twake-ui/api/documents/${encodeURIComponent(docId)}/accesses`));
 
-export const setAccess = (docId: string, email: string, role: Role | null, fetchImpl: typeof fetch = fetch) =>
-  call(fetchImpl, "PATCH", `${API}/docs/${encodeURIComponent(docId)}/access`, deltaOf(email, role));
-
 /** A group of the organization, as the suggestions of the Workplace name it */
 export interface Group { organizationId: string, externalId: string, name: string }
 
@@ -102,8 +93,6 @@ const grantsUrl = (docId: string, grantId?: string) =>
 export const addGroup = (docId: string, group: Group, role: Role, fetchImpl: typeof fetch = fetch) =>
   call(fetchImpl, "POST", grantsUrl(docId),
     { organization_id: group.organizationId, external_id: group.externalId, name: group.name, role });
-export const setGroupRole = (docId: string, grantId: string, role: Role, fetchImpl: typeof fetch = fetch) =>
-  call(fetchImpl, "PATCH", grantsUrl(docId, grantId), { role });
 export const removeGroup = (docId: string, grantId: string, fetchImpl: typeof fetch = fetch) =>
   call(fetchImpl, "DELETE", grantsUrl(docId, grantId));
 

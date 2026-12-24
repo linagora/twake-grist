@@ -53,3 +53,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO), as for Docs (one share dialog, the app's, shares with groups too)
 - Why: Grist knows the people of a site, not the groups of the directory.
 - Scope: the role of a group changes by taking it away and adding it again.
+
+## 2026-12-24, [UX] Share from Drive opens the share dialog of Grist
+
+- Decision: "Share" on a pointer of Grist in Drive starts the intent SHARE of gristng, as for Docs. Its page frames the document in its site and opens the share dialog of Grist itself; closing it cancels the intent. The share dialog of the extension, made with twake-mui, is removed.
+- Decided by: Crash-- (CTO), as for Docs (the app serves its own share dialog through the intent SHARE)
+- Why: with a site per organization, the dialog of Grist knows the right people, and a second dialog would show the same accesses twice.
+- Scope: someone not signed in to Grist gets a button that opens Grist in a tab, as before; the sign in of Grist does not open in a frame.

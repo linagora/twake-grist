@@ -10,6 +10,7 @@ import { followWorkplace, HIDDEN_PICKERS, languageOf, reloadOnce } from "./setti
 import { memberCount } from "./share/access";
 import { t } from "./share/i18n";
 import { type ApiSuggestion, type SuggestedMember, toSuggestions, withDirectoryCounts } from "./share/suggestions";
+import { isShareMode, openShareDialog } from "./shareMode";
 
 /** The groups of the organization the Workplace suggests, for the share dialog of Grist; none off the platform */
 function groupSuggester(result: SessionResult) {
@@ -43,9 +44,16 @@ const ColorSchemeSync = ({ scheme }: { scheme: "light" | "dark" }) => {
  * it. Off the platform (no Workplace for the person), nothing is shown.
  */
 async function mount() {
-  // The share page is framed by Drive, under the bar of Drive
-  if (window.self !== window.top || location.pathname.startsWith("/twake-ui/")) { return; }
+  // The document framed by the share page of Drive: its share dialog only, under the bar of Drive
+  if (isShareMode(window)) {
+    openShareDialog(document, (message) => window.parent.postMessage(message, location.origin));
+  }
+  if (location.pathname.startsWith("/twake-ui/")) { return; }
   const result = await fetchSession();
+  if (window.self !== window.top) {
+    if (isShareMode(window)) { watchShareDialog(document, { suggestGroups: groupSuggester(result) }); }
+    return;
+  }
   if (result.kind === "refresh") { renewSession(); return; }
   if (result.kind !== "ready") { return; }
   const sdk = await signedInSdk(result.session).catch((err) => {
