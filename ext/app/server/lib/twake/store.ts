@@ -74,6 +74,16 @@ const TABLES = [
     at timestamptz NOT NULL,
     PRIMARY KEY (organization_id, email)
   )`,
+  // The workspace of a shared drive, by the id of its sharing; its state stays once the drive is removed or destroyed,
+  // so that an event delivered late does not make it again
+  `CREATE TABLE IF NOT EXISTS twake_drives (
+    sharing_id varchar PRIMARY KEY,
+    workspace_id integer,
+    owner_instance varchar,
+    root_id varchar,
+    state varchar NOT NULL,
+    at timestamptz NOT NULL
+  )`,
 ];
 
 /** How far ahead of the clock of Grist a date of the side service may be */

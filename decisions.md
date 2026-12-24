@@ -96,3 +96,32 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO)
 - Why: the names say who calls them.
 - Scope: the ingress keeps `/twake-service/` out of the public routes; `GRIST_INCLUDE_CUSTOM_SCRIPT_URL` is `/twake/static/bar.js`. The image, the side service and the manifest of gristng move together.
+
+## 2026-12-24, [Architecture] One workspace of Grist per shared drive
+
+- Decision: each shared drive has a workspace, known by the id of its sharing (`twake_drives`), made by the side service through `PUT /twake-service/drives/:sharing_id/` in the site of the organization of the owner of the drive, or in her personal site without organization. The account of the installation owns it in a team site, the owner in her personal site; the members of the drive reach it through the teams of the drive (writers as editors, readers as viewers), the same teams its grants use. A document created from a folder of the drive is moved into the workspace when its pointer lands there; a document made in the workspace in Grist asks for its pointer at the root of the drive, with a creation proof.
+- Decided by: Crash-- (CTO), the personal site of an owner without organization included (2026-12-25)
+- Why: the members of a drive find its documents together in Grist, and create there, as in the folder of the drive.
+- Accesses in a personal site: the teams of the drive are its only way in. The members see the workspace among the workspaces of their own personal site, as shared with them; the other documents of the owner stay hers (another of her workspaces shows to a member only through a document she shared with him herself); a member who leaves the drive loses it.
+- Scope: the grant of the drive stays on each document, for the pointers of its members. A member of another organization reaches the documents by their pointers, not by the site, of which she is not a guest. A document Grist refuses to move (its owner not yet in the teams of the drive) stays in her personal site. A document moved into the workspace in Grist gets no pointer. The instance of the owner is recorded at the first event about a drive, and the side service gives it on every call: a call from another instance is refused (409), except that a removal it left before any workspace does not stop the creation by the owner.
+
+## 2026-12-24, [Product] The workspace of a removed drive goes to the trash of Grist, and is deleted with the drive
+
+- Decision: a removed drive puts its workspace in the trash of Grist, a destroyed one (its folder purged from the trash of Drive) deletes it for good with its documents, through `POST /twake-service/drives/:sharing_id/remove` with `permanent`. The destruction is final. A removed drive whose root, folder or file, comes back from the trash of Drive (`drive.restored`) takes its workspace back out of the trash of Grist, through `POST /twake-service/drives/:sharing_id/restore`, when it is newer than the removal; a destroyed drive answers 409, a workspace Grist already purged 410 `purged`, and the drive stays removed. The restored root trashed again is told removed again, and so on: removals and restorations follow their dates (`at`), even delivered in the other order, as the stack publishes them from concurrent workers.
+- Decided by: Crash-- (CTO), restoration included (2026-12-25)
+- Why: Grist follows Drive, where the folder of the drive goes to the trash first and can come back from it; emptying the trash deletes the documents.
+- Scope: the drive stays revoked in the stack when its root comes back, so no member comes back with the workspace: only later member events would give it members. Destroying the restored root still deletes the workspace. The documents of the drive outside its workspace (moved into the drive from a personal site) are not deleted with the workspace: they go with the destruction of their own pointers, which the pointer series of cozy-stack handles. Grist purges its own trash after 30 days (`Housekeeper`, `AGE_THRESHOLD_OFFSET`), while Drive purges only with `fs.auto_clean_trashed_after`, off by default: a workspace may be gone from Grist long before its drive is destroyed, and the destruction then has nothing left to delete. Only the account of the installation, or the owner of the personal site, can restore it from the trash of Grist.
+
+## 2026-12-25, [Product] A document created from a shared drive is made in its workspace
+
+- Decision: superseding the move of 2026-12-24, "Create > Grist" in a folder of a shared drive makes the document directly in the workspace of the drive, so that its page has its final address. The page knows the drive when Drive gives its id (`drive_id={driveId}` in the `create` route of the manifest) or when the folder is the root of the drive; the person must be allowed to add to the workspace, as Grist checks. Otherwise the document is made in her personal site and moved into the workspace when its pointer lands in the drive, as before.
+- Decided by: Crash-- (CTO), 2026-12-25
+- Why: a document made in the personal site, then moved to the site of the organization, was no longer found at the address its page had opened.
+- Scope: until Drive gives the id of the drive, a creation from a subfolder of the drive still goes through the move.
+
+## 2026-12-25, [Product] A root shared again keeps its workspace
+
+- Decision: a new drive whose root, for the same owner instance, already had a drive with a workspace not destroyed (the root restored from the trash, then shared again) takes that workspace back, out of the trash if needed and under its new name, with the teams of the new drive in place of the old ones. The old drive keeps a tombstone (removed, without workspace), so that a late event about it leaves the workspace alone.
+- Decided by: Crash-- (CTO), 2026-12-25
+- Why: sharing the same folder again finds the same documents in Grist, instead of an empty second workspace.
+- Scope: the documents already in the folder get the access of the new drive only when the stack tells them in the new drive (the indirect moves of the pointer series of cozy-stack); until then the grants of their documents still name the old drive.

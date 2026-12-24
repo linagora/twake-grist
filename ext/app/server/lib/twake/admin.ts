@@ -4,11 +4,12 @@ import { QueryResult } from "app/gen-server/lib/homedb/Interfaces";
 import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import { copyDocument } from "app/server/lib/twake/copies";
+import { moveIntoDrive } from "app/server/lib/twake/drives";
 import { EVENT_TYPES, EventType, makeEvent } from "app/server/lib/twake/events";
 import {
   Change, changeMembers, grantById, grantEventOf, grantOf, GrantRow, grantsOf, grantsToReport, inDrive, keepReported,
-  listOf, membersParam, membersReport, ownRoleOf, poseGrant, removeGrant, teamMembersOf, teamPeople, throughTeams,
-  writeMembers,
+  listOf, membersParam, membersReport, ownRoleOf, poseGrant, relinkGrants, removeGrant, teamMembersOf, teamPeople,
+  throughTeams, writeMembers,
 } from "app/server/lib/twake/grants";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
@@ -187,6 +188,8 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       if (!req.body.source_id) { return 200; }
       const role = req.body.role ?? "editor";
       if (role !== "reader" && role !== "editor") { throw new ApiError("role is reader or editor", 400); }
+      // Created from the drive: the document goes to its workspace, where Grist rebuilds its groups
+      if (await moveIntoDrive(db(), docId, String(req.body.source_id))) { await relinkGrants(m, docId); }
       return poseGrant(m, docId, {
         source_kind: "shared_drive", source_id: String(req.body.source_id), organization_id: null, external_id: null,
         owner_instance: req.body.owner_instance ?? null, name: req.body.name ?? null, role,

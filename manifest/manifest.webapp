@@ -58,7 +58,7 @@
     {
       "mime": "application/vnd.twake.grist",
       "open": "/twake/open/{externalId}",
-      "create": "/twake/new?instance={instance}&dir_id={dirId}"
+      "create": "/twake/new?instance={instance}&dir_id={dirId}&drive_id={driveId}"
     }
   ]
 }

@@ -1,0 +1,247 @@
+import { ApiError } from "app/common/ApiError";
+import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
+import { expressWrap } from "app/server/lib/expressWrap";
+import { GristServer } from "app/server/lib/GristServer";
+import log from "app/server/lib/log";
+import { DriveState, driveStep } from "app/server/lib/twake/driveSteps";
+import { bareInstance, Placement } from "app/server/lib/twake/events";
+import { attachDriveTeams } from "app/server/lib/twake/grants";
+import { installationAccount, siteOf } from "app/server/lib/twake/sites";
+import { asOfParam, keepCreationProof, ownerIdOf } from "app/server/lib/twake/store";
+
+import { randomBytes } from "crypto";
+import * as express from "express";
+import { EntityManager } from "typeorm";
+
+/**
+ * One workspace of Grist per shared drive, made by the side service from the events of the stack: in the site of the
+ * organization of the owner of the drive, or in her personal site without one. The members of the drive reach it
+ * through the teams of the drive (its writers edit, its readers view), which the member events keep. A removed drive
+ * puts its workspace in the trash of Grist, a destroyed one deletes it for good.
+ */
+
+interface DriveRow {
+  sharing_id: string;
+  workspace_id: number | null;
+  owner_instance: string | null;
+  root_id: string | null;
+  state: DriveState;
+  at: Date;
+}
+
+/** One writer per drive: two deliveries of its creation must not make two workspaces */
+async function lockedDrive(m: EntityManager, sharingId: string): Promise<DriveRow | null> {
+  await m.query("SET LOCAL lock_timeout = '10s'");
+  await m.query("SELECT pg_advisory_xact_lock(hashtext('twake_drives:' || $1))", [sharingId]);
+  return (await m.query(`SELECT * FROM twake_drives WHERE sharing_id = $1`, [sharingId]))[0] ?? null;
+}
+
+async function saveDrive(m: EntityManager, row: DriveRow) {
+  await m.query(`INSERT INTO twake_drives (sharing_id, workspace_id, owner_instance, root_id, state, at)
+    VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (sharing_id) DO UPDATE SET workspace_id = EXCLUDED.workspace_id,
+      owner_instance = EXCLUDED.owner_instance, root_id = EXCLUDED.root_id, state = EXCLUDED.state, at = EXCLUDED.at`,
+  [row.sharing_id, row.workspace_id, row.owner_instance, row.root_id, row.state, row.at]);
+}
+
+/** Who acts on a workspace: the owner of its personal site, else the account of the installation, which owns team sites */
+async function actorOf(db: HomeDBManager, workspaceId: number): Promise<number | null> {
+  const rows: { owner_id: number | null }[] = await db.connection.query(
+    `SELECT o.owner_id FROM workspaces w JOIN orgs o ON o.id = w.org_id WHERE w.id = $1`, [workspaceId]);
+  if (!rows.length) { return null; }
+  return rows[0].owner_id ?? (await installationAccount(db)).id;
+}
+
+/** The site where the workspace of a new drive goes, and who makes it; null when the organization has no site yet */
+async function siteOfDrive(db: HomeDBManager, organizationId: string | null, ownerEmail: string | null) {
+  if (organizationId) {
+    const site = await siteOf(db, organizationId);
+    return site ? { orgId: site.org_id, userId: (await installationAccount(db)).id } : null;
+  }
+  if (!ownerEmail) { throw new ApiError("organization_id or owner_email is required", 400); }
+  const owner = await db.getUserByLogin(ownerEmail);
+  if (!owner.personalOrg) { throw new ApiError("the owner of the drive has no personal site", 409); }
+  return { orgId: owner.personalOrg.id, userId: owner.id };
+}
+
+/**
+ * The workspace a root shared again keeps: the one of an earlier drive of the same root and owner that is not destroyed
+ * (restored from the trash, then shared again). Its old drive becomes a tombstone, so that a late event about it leaves
+ * the workspace to the new drive.
+ */
+async function takeWorkspaceOfRoot(db: HomeDBManager, m: EntityManager, instance: string, rootId: string,
+                                   sharingId: string, name: string): Promise<number | null> {
+  const rows: { sharing_id: string, workspace_id: number }[] = await m.query(
+    `SELECT sharing_id, workspace_id FROM twake_drives WHERE owner_instance = $1 AND root_id = $2 AND sharing_id <> $3
+      AND state <> 'destroyed' AND workspace_id IS NOT NULL ORDER BY at DESC LIMIT 1`, [instance, rootId, sharingId]);
+  const old = rows[0];
+  const actor = old ? await actorOf(db, old.workspace_id) : null;
+  if (!old || !actor) { return null; }
+  db.unwrapQueryResult(await db.undeleteWorkspace({ userId: actor }, old.workspace_id));
+  db.unwrapQueryResult(await db.updateWorkspace({ userId: actor }, old.workspace_id, { name }));
+  await attachDriveTeams(m, old.workspace_id, old.sharing_id, false);
+  await m.query(`UPDATE twake_drives SET workspace_id = NULL, state = 'removed' WHERE sharing_id = $1`, [old.sharing_id]);
+  return old.workspace_id;
+}
+
+const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+
+/** A drive is only changed for the instance that owns it, as recorded at its first event */
+function requireOwner(known: DriveRow | null, instance: string) {
+  if (known?.owner_instance && known.owner_instance !== instance) {
+    throw new ApiError("the drive belongs to another instance", 409);
+  }
+}
+
+export function addDriveEndpoints(gristServer: GristServer, app: express.Express, admin: express.RequestHandler[]) {
+  const db = () => gristServer.getHomeDBManager();
+
+  // The workspace of a drive, made, or renamed by a newer state of the drive; nothing for a drive removed
+  app.put("/twake-service/drives/:sharingId/", ...admin, expressWrap(async (req, res) => {
+    const sharingId = req.params.sharingId;
+    const at = asOfParam(req.body?.at);
+    const instance = bareInstance(text(req.body?.instance));
+    const rootId = text(req.body?.root_id);
+    if (!instance || !rootId) { throw new ApiError("instance and root_id are required", 400); }
+    const name = text(req.body?.name) || sharingId;
+    const result = await db().connection.transaction(async (m) => {
+      const recorded = await lockedDrive(m, sharingId);
+      // A tombstone left by another instance, before any workspace, does not stop the drive of its owner
+      const known = recorded && !recorded.workspace_id && recorded.owner_instance !== instance ? null : recorded;
+      requireOwner(known, instance);
+      const step = driveStep(known, { kind: "ensure", at });
+      let workspaceId = known?.workspace_id ?? null;
+      if (step.action === "make") {
+        const site = await siteOfDrive(db(), text(req.body?.organization_id) || null, text(req.body?.owner_email) || null);
+        if (!site) { return null; }
+        // Made on another connection of the pool, committed before the teams are posed in its groups
+        workspaceId = await takeWorkspaceOfRoot(db(), m, instance, rootId, sharingId, name) ??
+          db().unwrapQueryResult(await db().addWorkspace({ userId: site.userId }, site.orgId, { name })).id;
+      } else if (step.action === "rename" && workspaceId) {
+        const actor = await actorOf(db(), workspaceId);
+        if (actor) { db().unwrapQueryResult(await db().updateWorkspace({ userId: actor }, workspaceId, { name })); }
+      }
+      if (!step.action) { return { state: step.state, workspace_id: workspaceId, created: false }; }
+      if (workspaceId) { await attachDriveTeams(m, workspaceId, sharingId); }
+      await saveDrive(m, { sharing_id: sharingId, workspace_id: workspaceId, owner_instance: instance, root_id: rootId,
+        state: step.state, at });
+      return { state: step.state, workspace_id: workspaceId, created: step.action === "make" };
+    });
+    if (!result) { return res.status(404).json({ reason: "no_site" }); }
+    const { created, ...body } = result;
+    res.status(created ? 201 : 200).json(body);
+  }));
+
+  app.get("/twake-service/drives/:sharingId/", ...admin, expressWrap(async (req, res) => {
+    const rows: DriveRow[] = await db().connection.query(`SELECT * FROM twake_drives WHERE sharing_id = $1`,
+      [req.params.sharingId]);
+    if (!rows.length) { return res.status(404).json({ reason: "no_drive" }); }
+    const { sharing_id, workspace_id, state } = rows[0];
+    res.json({ sharing_id, workspace_id, state });
+  }));
+
+  /**
+   * The drive is removed: its workspace goes to the trash of Grist, as the folder of the drive goes to the trash of
+   * Drive; `permanent`, it is destroyed, and the workspace is deleted for good with its documents. A drive never seen
+   * keeps a tombstone, so that its creation delivered after makes nothing.
+   */
+  app.post("/twake-service/drives/:sharingId/remove", ...admin, expressWrap(async (req, res) => {
+    const sharingId = req.params.sharingId;
+    const at = asOfParam(req.body?.at);
+    const kind = req.body?.permanent === true ? "destroy" : "remove";
+    const instance = bareInstance(text(req.body?.instance));
+    if (!instance) { throw new ApiError("instance is required", 400); }
+    const state = await db().connection.transaction(async (m) => {
+      const known = await lockedDrive(m, sharingId);
+      requireOwner(known, instance);
+      const step = driveStep(known, { kind, at });
+      const workspaceId = known?.workspace_id ?? null;
+      // Grist purges its trash after 30 days: a workspace already gone has nothing left to do
+      const actor = workspaceId ? await actorOf(db(), workspaceId) : null;
+      if (step.action === "trash" && actor) {
+        db().unwrapQueryResult(await db().softDeleteWorkspace({ userId: actor }, workspaceId!));
+      } else if (step.action === "delete" && actor) {
+        await (await gristServer.getDoomTool()).deleteWorkspace(workspaceId!);
+      }
+      if (step.action || !known) {
+        await saveDrive(m, { sharing_id: sharingId, workspace_id: workspaceId, owner_instance: known?.owner_instance ?? instance,
+          root_id: known?.root_id ?? null, state: step.state, at });
+      }
+      return step.state;
+    });
+    res.json({ state });
+  }));
+
+  /**
+   * The root of a removed drive comes back from the trash of Drive: its workspace comes back out of the trash of Grist.
+   * The drive stays revoked, so no member comes back with it. A workspace Grist already purged cannot come back.
+   */
+  app.post("/twake-service/drives/:sharingId/restore", ...admin, expressWrap(async (req, res) => {
+    const sharingId = req.params.sharingId;
+    const at = asOfParam(req.body?.at);
+    const instance = bareInstance(text(req.body?.instance));
+    if (!instance) { throw new ApiError("instance is required", 400); }
+    const result = await db().connection.transaction(async (m) => {
+      const known = await lockedDrive(m, sharingId);
+      if (!known) { return { status: 404, body: { reason: "no_drive" } }; }
+      requireOwner(known, instance);
+      if (known.state === "destroyed") { return { status: 409, body: { reason: "destroyed" } }; }
+      const step = driveStep(known, { kind: "restore", at });
+      if (step.action === "restore") {
+        const actor = known.workspace_id ? await actorOf(db(), known.workspace_id) : null;
+        if (!actor) { return { status: 410, body: { reason: "purged" } }; }
+        db().unwrapQueryResult(await db().undeleteWorkspace({ userId: actor }, known.workspace_id!));
+        await saveDrive(m, { ...known, state: step.state, at });
+      } else if (step.action === "touch") {
+        await saveDrive(m, { ...known, at });
+      }
+      return { status: 200, body: { state: step.state } };
+    });
+    res.status(result.status).json(result.body);
+  }));
+}
+
+/**
+ * The live workspace of the drive a folder of Drive lies in, for a creation from that folder: the drive Drive names,
+ * or the drive whose root is that folder, owned by the instance the pointer goes to.
+ */
+export async function driveWorkspaceOf(db: HomeDBManager, placement: Placement, driveId: string): Promise<number | null> {
+  const rows: { workspace_id: number }[] = await db.connection.query(
+    `SELECT d.workspace_id FROM twake_drives d JOIN workspaces w ON w.id = d.workspace_id
+      WHERE d.state = 'live' AND w.removed_at IS NULL AND d.owner_instance = $1 AND (d.sharing_id = $2 OR d.root_id = $3)`,
+    [placement.instance, driveId, placement.dir_id]);
+  return rows[0]?.workspace_id ?? null;
+}
+
+/**
+ * A document created from a folder of a shared drive whose drive Grist could not tell at its creation goes to the
+ * workspace of the drive, moved by its owner, who writes to the drive. A move Grist refuses (her membership not known
+ * yet) leaves it where it is: the grant of the drive gives it to the members all the same.
+ */
+export async function moveIntoDrive(db: HomeDBManager, docId: string, sharingId: string): Promise<boolean> {
+  const rows: { workspace_id: number, doc_ws: number }[] = await db.connection.query(
+    `SELECT d.workspace_id, x.workspace_id AS doc_ws FROM twake_drives d JOIN workspaces w ON w.id = d.workspace_id
+       JOIN docs x ON x.id = $2 WHERE d.sharing_id = $1 AND d.state = 'live' AND w.removed_at IS NULL`, [sharingId, docId]);
+  const row = rows[0];
+  if (!row || row.workspace_id === row.doc_ws) { return false; }
+  const ownerId = await ownerIdOf(db, docId);
+  if (!ownerId) { return false; }
+  try {
+    db.unwrapQueryResult(await db.moveDoc({ urlId: docId, userId: ownerId }, row.workspace_id));
+    return true;
+  } catch (err) {
+    log.warn(`twake: ${docId} not moved to the workspace of drive ${sharingId}: ${(err as Error).message}`);
+    return false;
+  }
+}
+
+/** Where the pointer of a document made in the workspace of a drive goes: the root of the drive, with a creation proof */
+export async function drivePlacementOf(db: HomeDBManager, docId: string): Promise<Placement | null> {
+  const rows: { owner_instance: string | null, root_id: string | null }[] = await db.connection.query(
+    `SELECT d.owner_instance, d.root_id FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id
+      WHERE x.id = $1 AND d.state = 'live'`, [docId]);
+  const row = rows[0];
+  if (!row?.owner_instance || !row.root_id) { return null; }
+  const proof = randomBytes(32).toString("base64url");
+  await keepCreationProof(db, docId, proof);
+  return { instance: row.owner_instance, dir_id: row.root_id, proof };
+}

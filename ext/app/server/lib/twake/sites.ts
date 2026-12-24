@@ -22,7 +22,7 @@ export interface Site {
 }
 
 /** The account of the installation, which acts on the sites */
-async function installationAccount(db: HomeDBManager) {
+export async function installationAccount(db: HomeDBManager) {
   const email = process.env.GRIST_DEFAULT_EMAIL;
   if (!email) { throw new ApiError("GRIST_DEFAULT_EMAIL is not set: no account makes the sites", 503); }
   return db.getUserByLogin(email);

@@ -8,6 +8,7 @@ import { trustOrigin } from "app/server/lib/requestUtils";
 import {
   grantEventOf, grantOf, grantsOf, grantsWithMembers, poseGrant, removeGrant, teamMembersOf, teamPeople,
 } from "app/server/lib/twake/grants";
+import { driveWorkspaceOf } from "app/server/lib/twake/drives";
 import { EVENT_TYPES, makeEvent, parsePlacement } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { sessionReply } from "app/server/lib/twake/session";
@@ -42,7 +43,7 @@ fetch("${BROWSER_PREFIX}/api/documents", {
   method: "POST",
   credentials: "same-origin",
   headers: { "content-type": "application/json", "x-requested-with": "XMLHttpRequest" },
-  body: JSON.stringify({ instance: params.get("instance"), dir_id: params.get("dir_id") }),
+  body: JSON.stringify({ instance: params.get("instance"), dir_id: params.get("dir_id"), drive_id: params.get("drive_id") }),
 }).then(async (res) => {
   if (!res.ok) { throw new Error(res.status); }
   location.replace((await res.json()).url);
@@ -259,8 +260,8 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     res.type("html").send(NEW_PAGE);
   }));
 
-  // "Create > Grist" in a folder of Drive: a document in the workspace of the person in the site of her organization,
-  // or in her personal site, whose pointer goes in that folder
+  // "Create > Grist" in a folder of Drive: a document in the workspace of the drive of that folder, when the person may
+  // add to it, else in the Home workspace of her personal site; its pointer goes in that folder
   app.post(`${BROWSER_PREFIX}/api/documents`, userId, express.json(), expressWrap(async (req, res) => {
     if (!trustOrigin(req) || req.headers["x-requested-with"] !== "XMLHttpRequest") {
       throw new ApiError("not from Grist itself", 403);
@@ -270,8 +271,12 @@ export function addBrowserEndpoints(gristServer: GristServer, app: express.Expre
     if (!placement) { throw new ApiError("instance and dir_id are required", 400); }
     const mreq = req as RequestWithLogin;
     const scope = { userId: mreq.userId! };
-    const home = await documentHomeOf(db(), mreq.userId!);
-    const doc = db().unwrapQueryResult(await db().addDocument(scope, home, { name: NEW_DOCUMENT_NAME }));
+    const driveId = typeof req.body?.drive_id === "string" ? req.body.drive_id : "";
+    const inDrive = await driveWorkspaceOf(db(), placement, driveId);
+    // Grist refuses a person who may not add to the workspace of the drive: her document stays personal
+    const made = inDrive ? await db().addDocument(scope, inDrive, { name: NEW_DOCUMENT_NAME }) : null;
+    const doc = made?.status === 200 ? made.data! : db().unwrapQueryResult(
+      await db().addDocument(scope, await documentHomeOf(db(), mreq.userId!), { name: NEW_DOCUMENT_NAME }));
     const user = mreq.user;
     // The proof that this creation asked for a pointer in that folder: the grant of a shared drive takes it
     const proof = randomBytes(32).toString("base64url");
