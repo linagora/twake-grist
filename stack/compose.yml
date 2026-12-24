@@ -34,7 +34,7 @@ services:
       GRIST_IDP_EXTRA_PROPS: sub,workplaceFqdn,organizationId
       GRIST_ENABLE_SCIM: "true"
       # The Twake bar, served by the extension
-      GRIST_INCLUDE_CUSTOM_SCRIPT_URL: /twake-ui/static/bar.js
+      GRIST_INCLUDE_CUSTOM_SCRIPT_URL: /twake/static/bar.js
       # Drive frames the share dialog
       TWAKE_SHARE_FRAME_ANCESTORS: "http://*.${STACK_DOMAIN}:*"
       # Whether a group lies in an organization, asked to the side service

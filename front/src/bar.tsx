@@ -36,7 +36,7 @@ function contactFinder(result: SessionResult): ContactFinder | undefined {
 }
 
 // shortcut: a text logo drawn here, until the designers give the one of Grist next to that of Docs
-const APP = { slug: "gristng", name: "Grist", icon: "/twake-ui/static/icon.svg", textIcon: "/twake-ui/static/grist-text.svg" };
+const APP = { slug: "gristng", name: "Grist", icon: "/twake/static/icon.svg", textIcon: "/twake/static/grist-text.svg" };
 
 // The bar has its own locales; the page gives nothing more
 const noDict = () => ({});
@@ -58,7 +58,7 @@ async function mount() {
   if (isShareMode(window)) {
     openShareDialog(document, (message) => window.parent.postMessage(message, location.origin));
   }
-  if (location.pathname.startsWith("/twake-ui/")) { return; }
+  if (location.pathname.startsWith("/twake/")) { return; }
   const result = await fetchSession();
   if (window.self !== window.top) {
     if (isShareMode(window)) { watchShareDialog(document, { suggestGroups: groupSuggester(result), findContacts: contactFinder(result) }); }

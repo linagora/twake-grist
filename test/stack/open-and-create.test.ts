@@ -11,7 +11,7 @@ const alice = new Browser();
 let docId: string;
 
 const admin = async (method: string, path: string, body?: unknown) => {
-  const res = await fetch(`${GRIST}/twake${path}`, {
+  const res = await fetch(`${GRIST}/twake-service${path}`, {
     method, headers: { ...ADMIN, "content-type": "application/json" }, body: body && JSON.stringify(body),
   });
   return { status: res.status, body: await res.json().catch(() => null) };
@@ -39,7 +39,7 @@ test("Create > Grist puts the document in the personal site of its creator, even
 });
 
 test("the open route of a pointer leads to the document in its site, personal or team", async (t) => {
-  const first = await alice.request(`${GRIST}/twake-ui/open/${docId}?twake-share=1`);
+  const first = await alice.request(`${GRIST}/twake/open/${docId}?twake-share=1`);
   assert.equal(first.status, 302);
   const to = new URL(first.headers.get("location")!);
   assert.match(to.pathname, /^\/o\/docs/);
@@ -58,13 +58,13 @@ test("the open route of a pointer leads to the document in its site, personal or
   const org = await made.json();
   const ws = await api("POST", `/api/orgs/${org}/workspaces`, { name: "alice" });
   const teamDoc = await api("POST", `/api/workspaces/${ws}/docs`, { name: "Team document" });
-  const team = new URL((await alice.request(`${GRIST}/twake-ui/open/${teamDoc}`)).headers.get("location")!);
+  const team = new URL((await alice.request(`${GRIST}/twake/open/${teamDoc}`)).headers.get("location")!);
   assert.match(team.pathname, new RegExp(`^/o/${domain}/`));
   assert.equal((await alice.go(team)).res.status, 200);
 });
 
 test("a group of the organization of the owner may be shared with, one of another organization may not", async () => {
-  const post = (organization_id: string) => alice.request(`${GRIST}/twake-ui/api/documents/${docId}/grants`, {
+  const post = (organization_id: string) => alice.request(`${GRIST}/twake/api/documents/${docId}/grants`, {
     method: "POST", headers: { ...asGrist, "content-type": "application/json" },
     body: JSON.stringify({ organization_id, external_id: "unknown-group", role: "viewers" }),
   });

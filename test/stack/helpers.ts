@@ -28,13 +28,13 @@ export const INSTANCE = (uid: string) => `${uid}.${required("INSTANCE_SUFFIX")}`
 export const ADMIN = { authorization: `Bearer ${env.TWAKE_ADMIN_TOKEN}` };
 
 /**
- * "Create > Grist" from a folder of Drive, as the page of /twake-ui/new does
+ * "Create > Grist" from a folder of Drive, as the page of /twake/new does
  * it once loaded: signs in if needed, then posts from Grist itself.
  */
 export async function createFromDrive(browser: Browser, uid: string, dirId: string) {
   const instance = INSTANCE(uid);
-  const page = await browser.login(`${GRIST}/twake-ui/new?instance=${instance}&dir_id=${dirId}`, uid);
-  const res = await browser.request(`${GRIST}/twake-ui/api/documents`, {
+  const page = await browser.login(`${GRIST}/twake/new?instance=${instance}&dir_id=${dirId}`, uid);
+  const res = await browser.request(`${GRIST}/twake/api/documents`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" },
     body: JSON.stringify({ instance, dir_id: dirId }),

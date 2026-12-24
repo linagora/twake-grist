@@ -13,7 +13,7 @@ export type SessionResult =
   | { kind: "refresh" }
   | { kind: "off" };
 
-export const SESSION_URL = "/twake-ui/api/session";
+export const SESSION_URL = "/twake/api/session";
 
 export async function fetchSession(fetchImpl: typeof fetch = fetch): Promise<SessionResult> {
   const res = await fetchImpl(SESSION_URL, { credentials: "same-origin", headers: { accept: "application/json" } });

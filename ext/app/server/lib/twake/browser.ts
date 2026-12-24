@@ -22,10 +22,10 @@ import * as path from "path";
 const EVERYONE = "everyone@getgrist.com";
 
 /**
- * The routes the browser reaches, under /twake-ui/: the routes of the side
- * service stay under /twake/, which the ingress does not publish.
+ * The routes the browser reaches, under /twake/: the routes of the side
+ * service stay under /twake-service/, which the ingress does not publish.
  */
-export const BROWSER_PREFIX = "/twake-ui";
+export const BROWSER_PREFIX = "/twake";
 
 const NEW_DOCUMENT_NAME = "Untitled document";
 

@@ -50,7 +50,7 @@ describe("the calls to Grist", () => {
   it("reads through the extension", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ users: [] }), { status: 200 }));
     await loadAccesses("D/1", fetchImpl as unknown as typeof fetch);
-    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toBe("/twake-ui/api/documents/D%2F1/accesses");
+    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toBe("/twake/api/documents/D%2F1/accesses");
   });
 
   it("says what Grist refused", async () => {

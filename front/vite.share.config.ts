@@ -1,7 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-// The share dialog, the page of the intent SHARE (/twake-ui/share/)
+// The share dialog, the page of the intent SHARE (/twake/share/)
 export default defineConfig({
   plugins: [react()],
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
