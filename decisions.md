@@ -39,3 +39,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: not decided yet, agent default closest to Docs, to be confirmed by Crash-- (CTO)
 - Why: Docs erases nothing when an organization goes.
 - Scope: a person who leaves an organization leaves its site the same way; her documents do not move.
+
+## 2026-12-24, [Product] A document made from Drive goes to the personal site of its creator
+
+- Decision: "Create > Grist" and the copy of a pointer put the document in the Home workspace of the personal site of its creator, in B2C as in B2B. Made in a shared drive, it reaches the members of the drive through its grant. A pointer opens `/twake-ui/open/{externalId}`, which leads to the document in its site, personal or team.
+- Decided by: Crash-- (CTO)
+- Why: the owner of a document is its creator, and Drive is where a person finds it; the site of the organization is for those who work in Grist directly.
+- Scope: Grist sends `/doc/<id>` to the merged site, which does not find a document of a team site by its short id.

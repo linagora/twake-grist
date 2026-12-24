@@ -89,13 +89,13 @@ test("P7: alice takes bob's access back in Grist: his pointer goes", async () =>
 test("O1/O3: the open route of the manifest opens the document for bob, who has it, and not for dave, who has not", async () => {
   assert.equal((await gristApi(alice, "PATCH", `/docs/${docId}/access`, { delta: { users: { "bob@grist-drive.test": "viewers" } } })).status, 200);
   await eventually(() => pointerOf("bob", docId));
-  const forBob = await bob.go(`${GRIST}/doc/${docId}`);
+  const forBob = await bob.go(`${GRIST}/twake-ui/open/${docId}`);
   assert.equal(forBob.res.status, 200);
   const bobApi = await bob.request(`${GRIST}/o/docs/api/docs/${docId}`, { headers: { origin: GRIST, "x-requested-with": "XMLHttpRequest" } });
   assert.equal(bobApi.status, 200, "bob reads the document through the API");
   const dave = new Browser();
   await dave.login(`${GRIST}/`, "dave");
-  const page = await dave.go(`${GRIST}/doc/${docId}`);
+  const page = await dave.go(`${GRIST}/twake-ui/open/${docId}`);
   const api = await dave.request(`${GRIST}/o/docs/api/docs/${docId}`, { headers: { origin: GRIST, "x-requested-with": "XMLHttpRequest" } });
   assert.notEqual(api.status, 200, `dave reads the document through the API (page ${page.res.status})`);
 });

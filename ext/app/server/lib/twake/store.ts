@@ -172,6 +172,21 @@ export async function authorIdOf(db: HomeDBManager, instance: string, email?: st
   return rows.length === 1 ? rows[0].id : null;
 }
 
+/**
+ * Where a document a person makes from Drive goes: the Home workspace of her personal site, in B2C as in B2B. A
+ * document reaches the people of a shared drive through its grant, wherever it is.
+ */
+export async function documentHomeOf(db: HomeDBManager, userId: number): Promise<number> {
+  const user = await db.getUser(userId);
+  const email = user?.loginEmail;
+  if (!user || !email) { throw new ApiError("no such person", 403); }
+  const personal = (await db.getUserByLogin(email)).personalOrg;
+  if (!personal) { throw new ApiError("no personal site", 403); }
+  const home = homeWorkspace(db.unwrapQueryResult(await db.getOrgWorkspaces({ userId }, personal.id)));
+  if (!home) { throw new ApiError("no workspace in the personal site", 403); }
+  return home.id;
+}
+
 /** The workspace Grist makes with a personal site, by its name; renamed, the first one made */
 export function homeWorkspace<W extends { id: number; name: string; removedAt?: Date | null }>(workspaces: W[]) {
   const live = workspaces.filter((ws) => !ws.removedAt);

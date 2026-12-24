@@ -217,6 +217,14 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
   }));
 }
 
+/** The organization of the Workplace whose site holds a document; null in a personal site */
+export async function organizationOfDoc(db: HomeDBManager, docId: string): Promise<string | null> {
+  const rows: { organization_id: string }[] = await db.connection.query(
+    `SELECT s.organization_id FROM docs d JOIN workspaces w ON w.id = d.workspace_id
+       JOIN twake_sites s ON s.org_id = w.org_id WHERE d.id = $1`, [docId]);
+  return rows[0]?.organization_id ?? null;
+}
+
 /**
  * A person of an organization joins its site, if it has one and she is not in it yet, at her creation from
  * user.created. Not at a session: the organization a person had at her login stays in Grist after she leaves it.

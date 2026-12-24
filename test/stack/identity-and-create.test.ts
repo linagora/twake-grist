@@ -47,8 +47,8 @@ test("Create > Grist in a folder of Drive: a page, whose post makes the document
   assert.ok(proof.length >= 40, "a creation proof");
   assert.equal(created.data.creator, "alice");
   assert.equal(created.twakeactor, "alice");
-  // The pointer carries the id of the document: it opens the document, with or without the site in the path
-  for (const path of [`/o/docs/${created.data.id}`, `/doc/${created.data.id}`]) {
+  // The pointer carries the id of the document: the open route of the manifest opens it, in its site
+  for (const path of [`/twake-ui/open/${created.data.id}`]) {
     const { res } = await alice.go(`${GRIST}${path}`);
     assert.equal(res.status, 200, `${path} gave ${res.status}`);
     assert.match(await res.text(), new RegExp(created.data.id.slice(0, 12)), path);
