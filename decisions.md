@@ -60,3 +60,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO), as for Docs (the app serves its own share dialog through the intent SHARE)
 - Why: with a site per organization, the dialog of Grist knows the right people, and a second dialog would show the same accesses twice.
 - Scope: someone not signed in to Grist gets a button that opens Grist in a tab, as before; the sign in of Grist does not open in a frame.
+
+## 2026-12-24, [Infra] A dedicated account owns the sites, and the members are known by the mail of the directory
+
+- Decision: `GRIST_DEFAULT_EMAIL` is `admin@twake.app`, an account kept for the installation, that nobody signs in with as a person. The e-mail Grist knows a person by at her login is the `mail` the directory publishes in `b2b.member.*`. This completes the decision "The people of an organization are members of its site, and see no document by it" of the same day, for the account and the e-mail.
+- Decided by: Crash-- (CTO)
+- Why: the account of the installation owns every site; a person signing in with it would control them all.
+- Scope: each deployment sets `GRIST_DEFAULT_EMAIL=admin@twake.app` and keeps its sign in closed.
