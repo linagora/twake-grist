@@ -1,14 +1,16 @@
 /**
  * The share dialog of Grist itself ("Manage users") lists the people Grist
  * knows. Those who have the document through a shared drive or a group of the
- * organization are shown under them, read only, as in the share dialog of
- * Drive: they change in the drive or in the directory.
+ * organization are shown under them, as in the share dialog of Drive: their
+ * members change in the drive or in the directory. An owner shares with a group
+ * there too.
  *
  * shortcut: the dialog is found by the test ids of Grist 1.7.23 (`test-um-members`), and what it is open for by the
  * route of the accesses it reads; both checked on each upgrade.
  */
-import { type Accesses, loadAccesses } from "./share/access";
+import { type Accesses, addGroup, type Group, loadAccesses, removeGroup, type Role } from "./share/access";
 import { t } from "./share/i18n";
+import { groupOfSuggestion, type SuggestedMember } from "./share/suggestions";
 
 const ACCESS_REQUEST = /\/api\/(docs|workspaces|orgs)\/([^/?#]+)\/access(?:[?#]|$)/;
 
@@ -48,16 +50,27 @@ const el = (doc: Document, tag: string, style: string, text?: string) => {
 const ROW = "display:flex;justify-content:space-between;gap:12px;padding:4px 0;font-size:13px";
 const MUTED = "opacity:0.7";
 
-/** The block of the drives and groups of a document, empty when there is none */
-export function renderSources(doc: Document, accesses: Accesses): HTMLElement {
+/**
+ * The block of the drives and groups of a document, empty when there is none. With `onRemove`, an owner takes a
+ * group away; a drive changes in Drive.
+ */
+export function renderSources(doc: Document, accesses: Accesses, onRemove?: (grantId: string) => void): HTMLElement {
   const block = el(doc, "div", "padding:8px 24px 0");
   block.setAttribute("data-twake-sources", "");
   for (const s of accesses.sources) {
     const section = el(doc, "section", "padding:8px 0;border-top:1px solid rgba(128,128,128,0.25)");
     if (s.kind === "group") {
       const row = el(doc, "div", ROW);
-      row.append(el(doc, "strong", "", t("source.group").replace("{name}", s.name)),
+      const name = t("source.group").replace("{name}", s.name);
+      row.append(el(doc, "strong", "", name),
         el(doc, "span", MUTED, `${t("group.members").replace("{n}", String(s.memberCount))} · ${t(`role.${s.role}`)}`));
+      if (onRemove) {
+        const remove = el(doc, "button", "background:none;border:0;cursor:pointer", "✕") as HTMLButtonElement;
+        remove.type = "button";
+        remove.setAttribute("aria-label", t("group.remove").replace("{name}", s.name));
+        remove.addEventListener("click", () => onRemove(s.id));
+        row.append(remove);
+      }
       section.append(row);
     } else {
       section.append(el(doc, "div", "font-weight:600;padding:4px 0", t(`source.${s.kind}`).replace("{name}", s.name)));
@@ -73,22 +86,106 @@ export function renderSources(doc: Document, accesses: Accesses): HTMLElement {
   return block;
 }
 
+export type GroupSuggester = (text: string) => Promise<SuggestedMember[]>;
+
 /**
- * Watches the page for the share dialog of Grist and adds the block under its members, once per dialog. Returns
- * the function that stops watching.
+ * The field that shares the document with a group of the organization, under the drives and groups: the share
+ * dialog of Grist knows the people of the site, not the groups of the directory. Only an owner shares, as Grist
+ * says it by its confirm button; the extension checks it again.
  */
-export function watchShareDialog(doc: Document, docIdOf: () => string | null = fromRequests,
-  load: (docId: string) => Promise<Accesses> = loadAccesses) {
+export function renderGroupField(doc: Document, docId: string, suggest: GroupSuggester, onAdded: () => void,
+  add: (docId: string, group: Group, role: Role) => Promise<unknown> = addGroup) {
+  const field = el(doc, "div", "padding:8px 24px 0;font-size:13px");
+  field.setAttribute("data-twake-group-field", "");
+  const input = el(doc, "input", "width:100%;box-sizing:border-box;padding:6px 8px") as HTMLInputElement;
+  input.placeholder = t("group.add");
+  input.setAttribute("aria-label", t("group.add"));
+  const role = el(doc, "select", "margin-top:4px") as HTMLSelectElement;
+  role.setAttribute("aria-label", t("group.role"));
+  for (const r of ["viewers", "editors"] as Role[]) {
+    const option = el(doc, "option", "", t(`role.${r}`)) as HTMLOptionElement;
+    option.value = r;
+    role.append(option);
+  }
+  const list = el(doc, "ul", "list-style:none;margin:4px 0;padding:0");
+  list.setAttribute("role", "listbox");
+  const status = el(doc, "div", MUTED);
+  status.setAttribute("role", "status");
+  let asked = 0;
+  input.addEventListener("input", () => {
+    const text = input.value.trim();
+    const mine = ++asked;
+    list.replaceChildren();
+    if (text.length < 2) { return; }
+    suggest(text).then((groups) => {
+      if (mine !== asked) { return; }
+      for (const s of groups) {
+        const group = groupOfSuggestion(s);
+        if (!group) { continue; }
+        const item = el(doc, "li", "");
+        const button = el(doc, "button", "width:100%;text-align:left;padding:4px 8px;background:none;border:0;cursor:pointer",
+          s.subtitle ? `${s.name} · ${s.subtitle}` : s.name) as HTMLButtonElement;
+        button.type = "button";
+        button.setAttribute("role", "option");
+        button.addEventListener("click", () => {
+          add(docId, group, role.value as Role).then(() => {
+            input.value = "";
+            list.replaceChildren();
+            status.textContent = "";
+            onAdded();
+          }, () => { status.textContent = t("group.refused"); });
+        });
+        item.append(button);
+        list.append(item);
+      }
+    }, () => { status.textContent = t("group.unavailable"); });
+  });
+  field.append(input, role, list, status);
+  return field;
+}
+
+export interface WatchOptions {
+  /** The groups the Workplace suggests; without it, the drives and groups are only shown */
+  suggestGroups?: GroupSuggester;
+  docIdOf?: () => string | null;
+  load?: (docId: string) => Promise<Accesses>;
+  removeGroup?: (docId: string, grantId: string) => Promise<unknown>;
+}
+
+/**
+ * Watches the page for the share dialog of Grist and adds the block under its members, once per dialog, with the
+ * field of the groups for an owner. Returns the function that stops watching.
+ */
+export function watchShareDialog(doc: Document, options: WatchOptions = {}) {
+  const docIdOf = options.docIdOf ?? fromRequests;
+  const load = options.load ?? loadAccesses;
+  const remove = options.removeGroup ?? removeGroup;
   const done = new WeakSet<Element>();
+  const show = (members: Element, docId: string) => {
+    load(docId).then((accesses) => {
+      if (!members.isConnected) { return; }
+      members.parentElement?.querySelectorAll("[data-twake-sources], [data-twake-group-field]").forEach((n) => n.remove());
+      // Grist shows its confirm button to whoever may change the accesses: an owner
+      const owner = Boolean(doc.querySelector(".test-um-confirm"));
+      const added: Element[] = [];
+      if (accesses.sources.length) {
+        added.push(renderSources(doc, accesses, owner && options.suggestGroups ?
+          (grantId) => { remove(docId, grantId).then(() => show(members, docId), () => show(members, docId)); } :
+          undefined));
+      }
+      if (owner && options.suggestGroups) {
+        added.push(renderGroupField(doc, docId, options.suggestGroups, () => show(members, docId)));
+      }
+      members.after(...added);
+    }, (err) => console.warn("Twake: the drives and groups of the document are not shown", err));
+  };
   const decorate = () => {
     const members = doc.querySelector(".test-um-members");
     if (!members || done.has(members)) { return; }
     const docId = docIdOf();
     if (!docId) { return; }
     done.add(members);
-    load(docId).then((accesses) => {
-      if (accesses.sources.length && members.isConnected) { members.after(renderSources(doc, accesses)); }
-    }, (err) => console.warn("Twake: the drives and groups of the document are not shown", err));
+    show(members, docId);
   };
   const observer = new MutationObserver(decorate);
   observer.observe(doc.body, { childList: true, subtree: true });
@@ -96,3 +193,4 @@ export function watchShareDialog(doc: Document, docIdOf: () => string | null = f
   decorate();
   return () => observer.disconnect();
 }
+

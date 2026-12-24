@@ -46,3 +46,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO)
 - Why: the owner of a document is its creator, and Drive is where a person finds it; the site of the organization is for those who work in Grist directly.
 - Scope: Grist sends `/doc/<id>` to the merged site, which does not find a document of a team site by its short id.
+
+## 2026-12-24, [Product] Groups of the organization are shared with from the dialog of Grist
+
+- Decision: under the people of the share dialog of Grist, an owner finds a field that shares the document with a group of the organization (as reader or editor), and takes a group away.
+- Decided by: Crash-- (CTO), as for Docs (one share dialog, the app's, shares with groups too)
+- Why: Grist knows the people of a site, not the groups of the directory.
+- Scope: the role of a group changes by taking it away and adding it again.
