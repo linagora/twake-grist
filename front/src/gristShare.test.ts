@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Accesses } from "./share/access";
-import { docIdOfAccessRequests, renderGroupField, renderSources, watchShareDialog } from "./gristShare";
+import { docIdOfAccessRequests, offerContacts, renderGroupField, renderSources, watchShareDialog } from "./gristShare";
 
 const accesses: Accesses = {
   people: [],
@@ -115,5 +115,38 @@ describe("sharing with a group from the share dialog of Grist", () => {
     input.value = "É";
     input.dispatchEvent(new Event("input"));
     expect(suggest).not.toHaveBeenCalled();
+  });
+});
+
+describe("the contacts above the e-mail field of Grist", () => {
+  afterEach(() => { document.body.innerHTML = ""; });
+
+  it("offers the contacts of the person, and writes the one picked in the field as typing would", async () => {
+    document.body.innerHTML = `<div class="test-um-member-new"><input type="email"></div>`;
+    const input = document.querySelector("input")!;
+    const find = vi.fn(async () => [{ email: "bob@example.com", name: "Bob Durand" }]);
+    const typed = vi.fn();
+    offerContacts(document, input, find);
+    input.addEventListener("input", typed);
+    input.value = "bo";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelector("[data-twake-contacts] button")).not.toBeNull());
+    expect(find).toHaveBeenCalledWith("bo");
+    expect(document.querySelector("[data-twake-contacts]")!.nextElementSibling!.classList.contains("test-um-member-new")).toBe(true);
+    document.querySelector<HTMLButtonElement>("[data-twake-contacts] button")!.click();
+    expect(input.value).toBe("bob@example.com");
+    expect(typed).toHaveBeenCalledTimes(2);
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(document.querySelectorAll("[data-twake-contacts] li")).toHaveLength(0);
+  });
+
+  it("asks nothing under two letters", () => {
+    document.body.innerHTML = `<div class="test-um-member-new"><input type="email"></div>`;
+    const input = document.querySelector("input")!;
+    const find = vi.fn(async () => []);
+    offerContacts(document, input, find);
+    input.value = "b";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(find).not.toHaveBeenCalled();
   });
 });

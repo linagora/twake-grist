@@ -67,3 +67,11 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO)
 - Why: the account of the installation owns every site; a person signing in with it would control them all.
 - Scope: each deployment sets `GRIST_DEFAULT_EMAIL=admin@twake.app` and keeps its sign in closed.
+
+## 2026-12-24, [UX] The share dialog of Grist offers the contacts of the person
+
+- Decision: above the e-mail field of the share dialog of Grist, the bar script offers the contacts of the person in the Workplace (`GET /contacts/suggest`, Common Contacts), as the share dialog of Docs does. Picking one writes her e-mail in the field of Grist, which goes on as if it were typed.
+- Decided by: Crash-- (CTO), as for Docs
+- Why: Grist offers only the people who already have the document, and a document made from Drive is in the personal site of its creator. Common Contacts keeps the suggestions to the domain of the e-mail, which is the organization.
+- Scope: in B2C as in B2B; the groups of the organization stay in the field under the people.
+

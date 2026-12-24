@@ -4,7 +4,7 @@ import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { I18n } from "twake-i18n";
 
-import { watchShareDialog } from "./gristShare";
+import { type ContactFinder, watchShareDialog } from "./gristShare";
 import { fetchSession, renewSession, type SessionResult, signedInSdk } from "./platform";
 import { followWorkplace, HIDDEN_PICKERS, languageOf, reloadOnce } from "./settings";
 import { memberCount } from "./share/access";
@@ -22,6 +22,16 @@ function groupSuggester(result: SessionResult) {
     const res = await sdk.fetchJSON<{ data: ApiSuggestion[] }>(`/contacts/suggest?q=${encodeURIComponent(text)}&limit=10`);
     const groups = toSuggestions(res.data, membersLabel).filter((s) => s.isGroup);
     return withDirectoryCounts(groups, memberCount, membersLabel);
+  };
+}
+
+/** The contacts of the person in the Workplace (Common Contacts), for the share dialog of Grist; none off the platform */
+function contactFinder(result: SessionResult): ContactFinder | undefined {
+  if (result.kind !== "ready") { return undefined; }
+  return async (text: string) => {
+    const sdk = await signedInSdk(result.session);
+    const res = await sdk.fetchJSON<{ data: ApiSuggestion[] }>(`/contacts/suggest?q=${encodeURIComponent(text)}&limit=10`);
+    return toSuggestions(res.data, (n) => String(n)).flatMap((s) => !s.isGroup && s.email ? [{ email: s.email, name: s.name }] : []);
   };
 }
 
@@ -51,7 +61,7 @@ async function mount() {
   if (location.pathname.startsWith("/twake-ui/")) { return; }
   const result = await fetchSession();
   if (window.self !== window.top) {
-    if (isShareMode(window)) { watchShareDialog(document, { suggestGroups: groupSuggester(result) }); }
+    if (isShareMode(window)) { watchShareDialog(document, { suggestGroups: groupSuggester(result), findContacts: contactFinder(result) }); }
     return;
   }
   if (result.kind === "refresh") { renewSession(); return; }
@@ -83,7 +93,7 @@ async function mount() {
     ${instance ? `${HIDDEN_PICKERS} { display: none !important; }` : ""}
   `;
   document.head.appendChild(style);
-  watchShareDialog(document, { suggestGroups: groupSuggester(result) });
+  watchShareDialog(document, { suggestGroups: groupSuggester(result), findContacts: contactFinder(result) });
   const host = document.createElement("div");
   host.id = "twake-bar";
   document.body.prepend(host);

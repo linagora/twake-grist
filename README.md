@@ -47,7 +47,7 @@ Set `GRIST_DEFAULT_EMAIL=admin@twake.app`, an account nobody signs in with, whic
 On the platform, the bar script also:
 
 - hides where Grist chooses the language and the theme (the theme card of the account page, the high contrast theme): Workplace chooses them, as for Docs;
-- completes the share dialog of Grist ("Manage users"), on the page of a document: the drives and groups that hold the document under its people, and for an owner, a field that shares with a group of the organization and a way to take a group away;
+- completes the share dialog of Grist ("Manage users"), on the page of a document: the contacts of the person in the Workplace (`/contacts/suggest`, Common Contacts) above its e-mail field, the drives and groups that hold the document under its people, and for an owner, a field that shares with a group of the organization and a way to take a group away;
 - on a document framed with `?twake-share=1`, opens that dialog and tells the page of the intent when it is open and when it is closed.
 
 All of it relies on the test ids of Grist 1.7.23: check them on each upgrade.
