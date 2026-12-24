@@ -49,10 +49,11 @@ async function mount() {
 
   const style = document.createElement("style");
   // The layout of Grist is made of boxes absolutely placed at the top of the
-  // page: the body, fixed under the bar, becomes the box they are placed in
+  // page: the body, fixed under the bar, becomes the box they are placed in.
+  // Grist gives the body the height of the window: auto lets top and bottom size it
   style.textContent = `
     #twake-bar { position: fixed; top: 0; left: 0; right: 0; height: ${TWAKE_BAR_HEIGHT}; z-index: 1100; }
-    body { position: fixed !important; top: ${TWAKE_BAR_HEIGHT}; left: 0; right: 0; bottom: 0; margin: 0; }
+    body { position: fixed !important; top: ${TWAKE_BAR_HEIGHT}; left: 0; right: 0; bottom: 0; height: auto !important; margin: 0; }
     /* The root boxes of Grist take the height of the window: under the bar, that of the body */
     body > div:not(#twake-bar) { max-height: 100%; }
     ${instance ? `${HIDDEN_PICKERS} { display: none !important; }` : ""}
