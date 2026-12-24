@@ -4,12 +4,39 @@ import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { I18n } from "twake-i18n";
 
-import { watchShareDialog } from "./gristShare";
-import { fetchSession, renewSession, signedInSdk } from "./platform";
+import { type ContactFinder, watchShareDialog } from "./gristShare";
+import { fetchSession, renewSession, type SessionResult, signedInSdk } from "./platform";
 import { followWorkplace, HIDDEN_PICKERS, languageOf, reloadOnce } from "./settings";
+import { memberCount } from "./share/access";
+import { t } from "./share/i18n";
+import { type ApiSuggestion, type SuggestedMember, toSuggestions, withDirectoryCounts } from "./share/suggestions";
+import { isShareMode, openShareDialog } from "./shareMode";
+
+/** The groups of the organization the Workplace suggests, for the share dialog of Grist; none off the platform */
+function groupSuggester(result: SessionResult) {
+  if (result.kind !== "ready") { return undefined; }
+  const membersLabel = (n: number) => t("group.members").replace("{n}", String(n));
+  // Signed in at the first suggestion: the dialog does not wait for the token exchange
+  return async (text: string): Promise<SuggestedMember[]> => {
+    const sdk = await signedInSdk(result.session);
+    const res = await sdk.fetchJSON<{ data: ApiSuggestion[] }>(`/contacts/suggest?q=${encodeURIComponent(text)}&limit=10`);
+    const groups = toSuggestions(res.data, membersLabel).filter((s) => s.isGroup);
+    return withDirectoryCounts(groups, memberCount, membersLabel);
+  };
+}
+
+/** The contacts of the person in the Workplace (Common Contacts), for the share dialog of Grist; none off the platform */
+function contactFinder(result: SessionResult): ContactFinder | undefined {
+  if (result.kind !== "ready") { return undefined; }
+  return async (text: string) => {
+    const sdk = await signedInSdk(result.session);
+    const res = await sdk.fetchJSON<{ data: ApiSuggestion[] }>(`/contacts/suggest?q=${encodeURIComponent(text)}&limit=10`);
+    return toSuggestions(res.data, (n) => String(n)).flatMap((s) => !s.isGroup && s.email ? [{ email: s.email, name: s.name }] : []);
+  };
+}
 
 // shortcut: a text logo drawn here, until the designers give the one of Grist next to that of Docs
-const APP = { slug: "gristng", name: "Grist", icon: "/twake-ui/static/icon.svg", textIcon: "/twake-ui/static/grist-text.svg" };
+const APP = { slug: "gristng", name: "Grist", icon: "/twake/static/icon.svg", textIcon: "/twake/static/grist-text.svg" };
 
 // The bar has its own locales; the page gives nothing more
 const noDict = () => ({});
@@ -27,9 +54,16 @@ const ColorSchemeSync = ({ scheme }: { scheme: "light" | "dark" }) => {
  * it. Off the platform (no Workplace for the person), nothing is shown.
  */
 async function mount() {
-  // The share page is framed by Drive, under the bar of Drive
-  if (window.self !== window.top || location.pathname.startsWith("/twake-ui/")) { return; }
+  // The document framed by the share page of Drive: its share dialog only, under the bar of Drive
+  if (isShareMode(window)) {
+    openShareDialog(document, (message) => window.parent.postMessage(message, location.origin));
+  }
+  if (location.pathname.startsWith("/twake/")) { return; }
   const result = await fetchSession();
+  if (window.self !== window.top) {
+    if (isShareMode(window)) { watchShareDialog(document, { suggestGroups: groupSuggester(result), findContacts: contactFinder(result) }); }
+    return;
+  }
   if (result.kind === "refresh") { renewSession(); return; }
   if (result.kind !== "ready") { return; }
   const sdk = await signedInSdk(result.session).catch((err) => {
@@ -59,7 +93,7 @@ async function mount() {
     ${instance ? `${HIDDEN_PICKERS} { display: none !important; }` : ""}
   `;
   document.head.appendChild(style);
-  watchShareDialog(document);
+  watchShareDialog(document, { suggestGroups: groupSuggester(result), findContacts: contactFinder(result) });
   const host = document.createElement("div");
   host.id = "twake-bar";
   document.body.prepend(host);

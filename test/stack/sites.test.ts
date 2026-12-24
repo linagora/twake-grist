@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { ADMIN, Browser, env, GRIST, INSTANCE } from "./helpers.ts";
 
 const admin = async (method: string, path: string, body?: unknown) => {
-  const res = await fetch(`${GRIST}/twake${path}`, {
+  const res = await fetch(`${GRIST}/twake-service${path}`, {
     method, headers: { ...ADMIN, "content-type": "application/json" }, body: body && JSON.stringify(body),
   });
   return { status: res.status, body: await res.json().catch(() => null) };
@@ -90,7 +90,7 @@ test("a member sees the site among hers", async () => {
 
 test("a person made with her organization joins its site", async () => {
   const email = `carol.${Date.now().toString(36)}@grist-drive.test`;
-  const made = await fetch(`${GRIST}/twake/users/`, {
+  const made = await fetch(`${GRIST}/twake-service/users/`, {
     method: "POST", headers: { ...ADMIN, "content-type": "application/json" },
     body: JSON.stringify({ sub: email, email, workplace_fqdn: INSTANCE("carol"), organization_id: organization }),
   });
@@ -126,7 +126,7 @@ test("someone who left the organization does not come back to its site by openin
   assert.equal((await admin("POST", site("members/"), { remove: [ALICE], at: now() })).status, 200);
   const alice = new Browser();
   await alice.login(`${GRIST}/`, "alice");
-  await alice.request(`${GRIST}/twake-ui/api/session`);
+  await alice.request(`${GRIST}/twake/api/session`);
   assert.ok(!(await admin("GET", site())).body.members.includes(ALICE));
 });
 

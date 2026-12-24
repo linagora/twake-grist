@@ -9,16 +9,16 @@ before(async () => { events = await listen("identity-and-create"); });
 after(() => events.close());
 
 test("the twake routes answer, and the admin ones only with the token", async () => {
-  assert.equal((await fetch(`${GRIST}/twake/health`)).status, 200);
-  const res = await fetch(`${GRIST}/twake/users/`, { method: "POST" });
+  assert.equal((await fetch(`${GRIST}/twake-service/health`)).status, 200);
+  const res = await fetch(`${GRIST}/twake-service/users/`, { method: "POST" });
   assert.equal(res.status, 401);
-  const wrong = await fetch(`${GRIST}/twake/users/`, { method: "POST", headers: { authorization: "Bearer nope" } });
+  const wrong = await fetch(`${GRIST}/twake-service/users/`, { method: "POST", headers: { authorization: "Bearer nope" } });
   assert.equal(wrong.status, 401);
 });
 
 test("a person is made in advance, once", async () => {
   const body = JSON.stringify({ sub: "carol", email: "carol@grist-drive.test", workplace_fqdn: INSTANCE("carol"), organization_id: "acme", name: "Carol Petit" });
-  const call = () => fetch(`${GRIST}/twake/users/`, { method: "POST", headers: { ...ADMIN, "content-type": "application/json" }, body });
+  const call = () => fetch(`${GRIST}/twake-service/users/`, { method: "POST", headers: { ...ADMIN, "content-type": "application/json" }, body });
   const first = await call();
   assert.ok([200, 201].includes(first.status), `status ${first.status}`);
   const again = await call();
@@ -27,7 +27,7 @@ test("a person is made in advance, once", async () => {
 });
 
 test("a person without sub or e-mail is refused", async () => {
-  const res = await fetch(`${GRIST}/twake/users/`, { method: "POST", headers: { ...ADMIN, "content-type": "application/json" }, body: JSON.stringify({ email: "x@grist-drive.test" }) });
+  const res = await fetch(`${GRIST}/twake-service/users/`, { method: "POST", headers: { ...ADMIN, "content-type": "application/json" }, body: JSON.stringify({ email: "x@grist-drive.test" }) });
   assert.equal(res.status, 400);
 });
 
@@ -48,7 +48,7 @@ test("Create > Grist in a folder of Drive: a page, whose post makes the document
   assert.equal(created.data.creator, "alice");
   assert.equal(created.twakeactor, "alice");
   // The pointer carries the id of the document: the open route of the manifest opens it, in its site
-  for (const path of [`/twake-ui/open/${created.data.id}`]) {
+  for (const path of [`/twake/open/${created.data.id}`]) {
     const { res } = await alice.go(`${GRIST}${path}`);
     assert.equal(res.status, 200, `${path} gave ${res.status}`);
     assert.match(await res.text(), new RegExp(created.data.id.slice(0, 12)), path);
@@ -58,7 +58,7 @@ test("Create > Grist in a folder of Drive: a page, whose post makes the document
 test("a placement that is not a host and a folder id is refused", async () => {
   const bob = new Browser();
   await bob.login(`${GRIST}/`, "bob");
-  const res = await bob.request(`${GRIST}/twake-ui/api/documents`, {
+  const res = await bob.request(`${GRIST}/twake/api/documents`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" },
     body: JSON.stringify({ instance: "bob/../x", dir_id: "d" }),
@@ -68,8 +68,8 @@ test("a placement that is not a host and a folder id is refused", async () => {
 
 test("only Grist itself creates: the page alone creates nothing, a post from elsewhere or without the header is refused", async () => {
   const bob = new Browser();
-  await bob.login(`${GRIST}/twake-ui/new?instance=${INSTANCE("bob")}&dir_id=page-only`, "bob");
-  const post = (headers: Record<string, string>) => bob.request(`${GRIST}/twake-ui/api/documents`, {
+  await bob.login(`${GRIST}/twake/new?instance=${INSTANCE("bob")}&dir_id=page-only`, "bob");
+  const post = (headers: Record<string, string>) => bob.request(`${GRIST}/twake/api/documents`, {
     method: "POST", headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify({ instance: INSTANCE("bob"), dir_id: "page-only" }),
   });
@@ -80,5 +80,5 @@ test("only Grist itself creates: the page alone creates nothing, a post from els
 });
 
 test("the admin routes are not under the prefix of the browser", async () => {
-  assert.equal((await fetch(`${GRIST}/twake/new?instance=x&dir_id=y`)).status, 404);
+  assert.equal((await fetch(`${GRIST}/twake-service/new?instance=x&dir_id=y`)).status, 404);
 });

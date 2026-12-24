@@ -73,7 +73,7 @@ test("T1/T2: alice puts her pointer in the trash of Drive: the document goes to 
   const p = pointerOf("alice", docId)!;
   cozy("alice", "DELETE", `/files/${p.id}`);
   await eventually(() => pointerOf("bob", docId) === undefined);
-  const removed = await (await fetch(`${GRIST}/twake/documents/${docId}/`, { headers: ADMIN })).json();
+  const removed = await (await fetch(`${GRIST}/twake-service/documents/${docId}/`, { headers: ADMIN })).json();
   assert.equal(removed.deleted, true, "the document is in the trash of Grist");
   assert.equal(pointerOf("alice", docId)?.trashed, true, "alice's pointer stays in her trash");
   cozy("alice", "POST", `/files/trash/${p.id}`);
@@ -89,13 +89,13 @@ test("P7: alice takes bob's access back in Grist: his pointer goes", async () =>
 test("O1/O3: the open route of the manifest opens the document for bob, who has it, and not for dave, who has not", async () => {
   assert.equal((await gristApi(alice, "PATCH", `/docs/${docId}/access`, { delta: { users: { "bob@grist-drive.test": "viewers" } } })).status, 200);
   await eventually(() => pointerOf("bob", docId));
-  const forBob = await bob.go(`${GRIST}/twake-ui/open/${docId}`);
+  const forBob = await bob.go(`${GRIST}/twake/open/${docId}`);
   assert.equal(forBob.res.status, 200);
   const bobApi = await bob.request(`${GRIST}/o/docs/api/docs/${docId}`, { headers: { origin: GRIST, "x-requested-with": "XMLHttpRequest" } });
   assert.equal(bobApi.status, 200, "bob reads the document through the API");
   const dave = new Browser();
   await dave.login(`${GRIST}/`, "dave");
-  const page = await dave.go(`${GRIST}/twake-ui/open/${docId}`);
+  const page = await dave.go(`${GRIST}/twake/open/${docId}`);
   const api = await dave.request(`${GRIST}/o/docs/api/docs/${docId}`, { headers: { origin: GRIST, "x-requested-with": "XMLHttpRequest" } });
   assert.notEqual(api.status, 200, `dave reads the document through the API (page ${page.res.status})`);
 });
@@ -130,7 +130,7 @@ test("M5: alice copies her pointer in Drive: the copy points to a new document o
     return c && c.externalId !== docId ? c : undefined;
   }, 30000);
   assert.equal(copy.role, "owner");
-  const doc = await (await fetch(`${GRIST}/twake/documents/${copy.externalId}/`, { headers: ADMIN })).json();
+  const doc = await (await fetch(`${GRIST}/twake-service/documents/${copy.externalId}/`, { headers: ADMIN })).json();
   assert.deepEqual(doc.owners.map((o: any) => o.sub), ["alice"]);
   assert.ok(pointerOf("alice", docId), "the original pointer stays");
 });

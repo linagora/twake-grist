@@ -6,7 +6,7 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 
 ## 2026-12-24, [Architecture] One team site of Grist per organization of the Workplace
 
-- Decision: each organization of the Workplace has a team site in Grist, known by the id of the organization (`organizationId`, the `ou` of the organization in the directory), never by its name. The side service makes it and keeps its members from the events of the directory, through the `/twake/sites/` routes. The domain of a site is the id made readable, or a hash of it when Grist refuses that one, and never changes.
+- Decision: each organization of the Workplace has a team site in Grist, known by the id of the organization (`organizationId`, the `ou` of the organization in the directory), never by its name. The side service makes it and keeps its members from the events of the directory, through the `/twake-service/sites/` routes. The domain of a site is the id made readable, or a hash of it when Grist refuses that one, and never changes.
 - Decided by: Crash-- (CTO)
 - Why: Grist keeps organizations apart by itself, and the people of the site of a document are those its share dialog offers.
 - Scope: a person without organization (a personal account) keeps her personal site.
@@ -42,7 +42,42 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 
 ## 2026-12-24, [Product] A document made from Drive goes to the personal site of its creator
 
-- Decision: "Create > Grist" and the copy of a pointer put the document in the Home workspace of the personal site of its creator, in B2C as in B2B. Made in a shared drive, it reaches the members of the drive through its grant. A pointer opens `/twake-ui/open/{externalId}`, which leads to the document in its site, personal or team.
+- Decision: "Create > Grist" and the copy of a pointer put the document in the Home workspace of the personal site of its creator, in B2C as in B2B. Made in a shared drive, it reaches the members of the drive through its grant. A pointer opens `/twake/open/{externalId}`, which leads to the document in its site, personal or team.
 - Decided by: Crash-- (CTO)
 - Why: the owner of a document is its creator, and Drive is where a person finds it; the site of the organization is for those who work in Grist directly.
 - Scope: Grist sends `/doc/<id>` to the merged site, which does not find a document of a team site by its short id.
+
+## 2026-12-24, [Product] Groups of the organization are shared with from the dialog of Grist
+
+- Decision: under the people of the share dialog of Grist, an owner finds a field that shares the document with a group of the organization (as reader or editor), and takes a group away.
+- Decided by: Crash-- (CTO), as for Docs (one share dialog, the app's, shares with groups too)
+- Why: Grist knows the people of a site, not the groups of the directory.
+- Scope: the role of a group changes by taking it away and adding it again.
+
+## 2026-12-24, [UX] Share from Drive opens the share dialog of Grist
+
+- Decision: "Share" on a pointer of Grist in Drive starts the intent SHARE of gristng, as for Docs. Its page frames the document in its site and opens the share dialog of Grist itself; closing it cancels the intent. The share dialog of the extension, made with twake-mui, is removed.
+- Decided by: Crash-- (CTO), as for Docs (the app serves its own share dialog through the intent SHARE)
+- Why: with a site per organization, the dialog of Grist knows the right people, and a second dialog would show the same accesses twice.
+- Scope: someone not signed in to Grist gets a button that opens Grist in a tab, as before; the sign in of Grist does not open in a frame.
+
+## 2026-12-24, [Infra] A dedicated account owns the sites, and the members are known by the mail of the directory
+
+- Decision: `GRIST_DEFAULT_EMAIL` is `admin@twake.app`, an account kept for the installation, that nobody signs in with as a person. The e-mail Grist knows a person by at her login is the `mail` the directory publishes in `b2b.member.*`. This completes the decision "The people of an organization are members of its site, and see no document by it" of the same day, for the account and the e-mail.
+- Decided by: Crash-- (CTO)
+- Why: the account of the installation owns every site; a person signing in with it would control them all.
+- Scope: each deployment sets `GRIST_DEFAULT_EMAIL=admin@twake.app` and keeps its sign in closed.
+
+## 2026-12-24, [UX] The share dialog of Grist offers the contacts of the person
+
+- Decision: above the e-mail field of the share dialog of Grist, the bar script offers the contacts of the person in the Workplace (`GET /contacts/suggest`, Common Contacts), as the share dialog of Docs does. Picking one writes her e-mail in the field of Grist, which goes on as if it were typed.
+- Decided by: Crash-- (CTO), as for Docs
+- Why: Grist offers only the people who already have the document, and a document made from Drive is in the personal site of its creator. Common Contacts keeps the suggestions to the domain of the e-mail, which is the organization.
+- Scope: in B2C as in B2B; the groups of the organization stay in the field under the people.
+
+## 2026-12-24, [Architecture] The browser reaches /twake/, the side service /twake-service/
+
+- Decision: the routes of the browser (the bar, creation, opening, the share page and their API) are under `/twake/`, and those of the side service under `/twake-service/`, closed without `TWAKE_ADMIN_TOKEN` and refused under `/o/<site>/`.
+- Decided by: Crash-- (CTO)
+- Why: the names say who calls them.
+- Scope: the ingress keeps `/twake-service/` out of the public routes; `GRIST_INCLUDE_CUSTOM_SCRIPT_URL` is `/twake/static/bar.js`. The image, the side service and the manifest of gristng move together.

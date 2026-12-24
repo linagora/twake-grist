@@ -140,7 +140,7 @@ const emails = (value: unknown): string[] => {
 };
 
 /**
- * The routes of the side service for the sites, under /twake/ like the others. Each one may be played again: the
+ * The routes of the side service for the sites, under /twake-service/ like the others. Each one may be played again: the
  * same call gives the same site and the same members.
  */
 export function addSiteEndpoints(app: express.Express, admin: express.RequestHandler[], db: () => HomeDBManager) {
@@ -152,13 +152,13 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
   };
 
   // The site of an organization, made or renamed
-  app.put("/twake/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
+  app.put("/twake-service/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
     const { site, created } = await ensureSite(db(), req.params.organizationId, name);
     res.status(created ? 201 : 200).json(site);
   }));
 
-  app.get("/twake/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
+  app.get("/twake-service/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
     const site = await requiredSite(req.params.organizationId, res);
     if (!site) { return; }
     const account = await installationAccount(db());
@@ -166,7 +166,7 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
   }));
 
   // The complete list of the members of an organization, read at as_of: those missing join, those no longer in it leave
-  app.put("/twake/sites/:organizationId/members/", ...admin, expressWrap(async (req, res) => {
+  app.put("/twake-service/sites/:organizationId/members/", ...admin, expressWrap(async (req, res) => {
     const site = await requiredSite(req.params.organizationId, res);
     if (!site) { return; }
     const wanted = new Set(site.deleted ? [] : emails(req.body?.members));
@@ -182,7 +182,7 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
   }));
 
   // Who joined and who left the organization, at `at`
-  app.post("/twake/sites/:organizationId/members/", ...admin, expressWrap(async (req, res) => {
+  app.post("/twake-service/sites/:organizationId/members/", ...admin, expressWrap(async (req, res) => {
     const organizationId = req.params.organizationId;
     const site = await siteOf(db(), organizationId);
     if (!site) {
@@ -205,7 +205,7 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
    * The organization is deleted: its members leave the site, its documents stay with their owners and their
    * accesses. The site is kept, marked, and comes back if the organization does.
    */
-  app.delete("/twake/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
+  app.delete("/twake-service/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
     const site = await requiredSite(req.params.organizationId, res);
     if (!site) { return; }
     const account = await installationAccount(db());

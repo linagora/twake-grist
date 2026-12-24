@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { AccessError, deltaOf, loadAccesses, setAccess, toAccesses } from "./access";
+import { AccessError, loadAccesses, toAccesses } from "./access";
 
 describe("the accesses Grist gives", () => {
   const body = {
@@ -47,15 +47,10 @@ describe("the accesses Grist gives", () => {
 });
 
 describe("the calls to Grist", () => {
-  it("reads through the extension, and writes one delta to Grist", async () => {
+  it("reads through the extension", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ users: [] }), { status: 200 }));
     await loadAccesses("D/1", fetchImpl as unknown as typeof fetch);
-    await setAccess("D", "bob@example.com", null, fetchImpl as unknown as typeof fetch);
-    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toBe("/twake-ui/api/documents/D%2F1/accesses");
-    const [url, init] = fetchImpl.mock.calls[1] as unknown as [string, RequestInit];
-    expect(url).toBe("/o/docs/api/docs/D/access");
-    expect(init.method).toBe("PATCH");
-    expect(JSON.parse(init.body as string)).toEqual(deltaOf("bob@example.com", null));
+    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toBe("/twake/api/documents/D%2F1/accesses");
   });
 
   it("says what Grist refused", async () => {

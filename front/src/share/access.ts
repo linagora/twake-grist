@@ -62,13 +62,7 @@ export function toAccesses(body: any): Accesses {
   };
 }
 
-/** The delta of Grist for one person (or the link): a role, or null to take it back */
-export const deltaOf = (email: string, role: Role | null) => ({ delta: { users: { [email]: role } } });
-
 const headers = { "content-type": "application/json", "x-requested-with": "XMLHttpRequest", accept: "application/json" };
-
-/** The API of Grist through the merged site of the person: it reaches the documents shared with her too */
-const API = "/o/docs/api";
 
 export class AccessError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
@@ -87,28 +81,23 @@ async function call(fetchImpl: typeof fetch, method: string, url: string, body?:
 
 // Read through the extension, which gives them to anyone who has the document; Grist gives them whole to owners only
 export const loadAccesses = async (docId: string, fetchImpl: typeof fetch = fetch) =>
-  toAccesses(await call(fetchImpl, "GET", `/twake-ui/api/documents/${encodeURIComponent(docId)}/accesses`));
-
-export const setAccess = (docId: string, email: string, role: Role | null, fetchImpl: typeof fetch = fetch) =>
-  call(fetchImpl, "PATCH", `${API}/docs/${encodeURIComponent(docId)}/access`, deltaOf(email, role));
+  toAccesses(await call(fetchImpl, "GET", `/twake/api/documents/${encodeURIComponent(docId)}/accesses`));
 
 /** A group of the organization, as the suggestions of the Workplace name it */
 export interface Group { organizationId: string, externalId: string, name: string }
 
 const grantsUrl = (docId: string, grantId?: string) =>
-  `/twake-ui/api/documents/${encodeURIComponent(docId)}/grants${grantId ? `/${encodeURIComponent(grantId)}` : ""}`;
+  `/twake/api/documents/${encodeURIComponent(docId)}/grants${grantId ? `/${encodeURIComponent(grantId)}` : ""}`;
 
 /** The groups of a document go through the extension: Grist has no sharing with a group of the directory */
 export const addGroup = (docId: string, group: Group, role: Role, fetchImpl: typeof fetch = fetch) =>
   call(fetchImpl, "POST", grantsUrl(docId),
     { organization_id: group.organizationId, external_id: group.externalId, name: group.name, role });
-export const setGroupRole = (docId: string, grantId: string, role: Role, fetchImpl: typeof fetch = fetch) =>
-  call(fetchImpl, "PATCH", grantsUrl(docId, grantId), { role });
 export const removeGroup = (docId: string, grantId: string, fetchImpl: typeof fetch = fetch) =>
   call(fetchImpl, "DELETE", grantsUrl(docId, grantId));
 
 /** How many people a group of the organization holds, as the directory counts them */
 export const memberCount = async (organizationId: string, externalId: string, fetchImpl: typeof fetch = fetch) =>
   (await call(fetchImpl, "GET",
-    `/twake-ui/api/groups/${encodeURIComponent(organizationId)}/${encodeURIComponent(externalId)}/member-count`) as
+    `/twake/api/groups/${encodeURIComponent(organizationId)}/${encodeURIComponent(externalId)}/member-count`) as
     { member_count: number }).member_count;

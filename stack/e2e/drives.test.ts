@@ -20,7 +20,7 @@ let docId: string;
 const reads = async (who: Browser) => (await who.request(`${GRIST}/o/docs/api/docs/${docId}`,
   { headers: { origin: GRIST, "x-requested-with": "XMLHttpRequest" } })).status;
 const roleOf = async (sub: string) => {
-  const info = await (await fetch(`${GRIST}/twake/documents/${docId}/`, { headers: ADMIN })).json();
+  const info = await (await fetch(`${GRIST}/twake-service/documents/${docId}/`, { headers: ADMIN })).json();
   return info.accessors.find((a: any) => a.sub === sub)?.role;
 };
 
@@ -33,7 +33,7 @@ before(async () => {
 
 test("C2: alice creates a Grist document in Équipe: the pointer is in the drive, frank edits, gina reads, no personal pointer for them", async () => {
   await alice.login(`${GRIST}/`, "alice");
-  const res = await alice.request(`${GRIST}/twake-ui/api/documents`, {
+  const res = await alice.request(`${GRIST}/twake/api/documents`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: GRIST, "x-requested-with": "XMLHttpRequest" },
     body: JSON.stringify({ instance: INSTANCE("acme"), dir_id: driveRoot }),

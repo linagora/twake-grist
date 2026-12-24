@@ -10,7 +10,7 @@ const bob = new Browser();
 let docId: string;
 
 const admin = async (method: string, path: string, body?: unknown) => {
-  const res = await fetch(`${GRIST}/twake${path}`, {
+  const res = await fetch(`${GRIST}/twake-service${path}`, {
     method, headers: { ...ADMIN, "content-type": "application/json" }, body: body && JSON.stringify(body),
   });
   return { status: res.status, body: await res.json().catch(() => null) };
@@ -34,10 +34,10 @@ before(async () => {
 });
 after(() => events.close());
 
-test("the admin routes answer under /twake/ only, not under the /o/<org>/ that Grist serves everything under", async () => {
+test("the admin routes answer under /twake-service/ only, not under the /o/<org>/ that Grist serves everything under", async () => {
   const users = (path: string) => fetch(`${GRIST}${path}`, { headers: ADMIN }).then((r) => r.status);
-  assert.equal(await users("/o/docs/twake/users/?page_size=1"), 404);
-  assert.equal(await users("/twake/users/?page_size=1"), 200);
+  assert.equal(await users("/o/docs/twake-service/users/?page_size=1"), 404);
+  assert.equal(await users("/twake-service/users/?page_size=1"), 200);
 });
 
 test("the entry points of people named by sub, e-mail or instance", async () => {
