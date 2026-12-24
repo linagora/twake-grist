@@ -1,0 +1,41 @@
+# Decisions
+
+Decisions taken on Grist in Twake Workplace (the extension, the front and the app gristng), oldest first. Append only: a decision that changes gets a new entry that replaces the old one and cites it. Entry format: the `twake-decisions` skill of [linagora/twake-guidelines](https://github.com/linagora/twake-guidelines/blob/main/skills/twake-decisions/SKILL.md).
+
+Categories: UX, UI, Product, Architecture, Infra, Tech.
+
+## 2026-12-24, [Architecture] One team site of Grist per organization of the Workplace
+
+- Decision: each organization of the Workplace has a team site in Grist, known by the id of the organization (`organizationId`, the `ou` of the organization in the directory), never by its name. The side service makes it and keeps its members from the events of the directory, through the `/twake/sites/` routes. The domain of a site is the id made readable, or a hash of it when Grist refuses that one, and never changes.
+- Decided by: Crash-- (CTO)
+- Why: Grist keeps organizations apart by itself, and the people of the site of a document are those its share dialog offers.
+- Scope: a person without organization (a personal account) keeps her personal site.
+
+## 2026-12-24, [Product] Sharing reaches other organizations, finding people does not
+
+- Decision: the share dialog of Grist offers the members of the site of the document only; an e-mail typed by hand, of anyone, is still accepted, as a guest of the document. The extension filters nothing that is typed.
+- Decided by: Crash-- (CTO), as for Docs (decision of 2026-12-01 in `src/twake/decisions.md` of linagora/twake-docs)
+- Why: the same rule in every app of the Workplace.
+- Scope: the people suggested are those of the site; a person of a shared drive from another organization comes as a guest.
+
+## 2026-12-24, [Product] The people of an organization are members of its site, and see no document by it
+
+- Decision: every person of an organization is `members` of its site, whatever her role in the organization; the account of the installation (`GRIST_DEFAULT_EMAIL`) makes the site and is its only owner.
+- Decided by: not decided yet, agent default closest to Docs, to be confirmed by Crash-- (CTO)
+- Why: a role above `members` gives every document of the site; an admin of an organization does not see the documents of the others in Docs.
+- Scope: the account of the installation owns every site; a person who can sign in with it can change every site.
+
+## 2026-12-24, [Architecture] The members of a site are written with a date, and an older change is ignored
+
+- Decision: the side service dates each change, `at` on `POST members/` (the time of the event) and `as_of` on `PUT members/` (the time it read the directory). Grist keeps the last date per organization and e-mail (`twake_site_members`); an older change does nothing for that person. A missing site is answered 404 `{"reason":"no_site"}`, the only 404 the side service takes for one.
+- Decided by: not decided yet, agent default closest to the grants of Docs, to be confirmed by Crash-- (CTO)
+- Why: events are retried and arrive out of order, so a late "enabled" would bring back a person disabled after it. A 404 of a route Grist does not have must not acknowledge a removal.
+- Scope: a list dates only the people it adds or removes. A person who joins at her creation (`user.created`) is dated by `at`, the time of the event; without it, at the epoch, so that she joins only a site that has no dated change about her. A removal for a site not made yet is dated all the same. A date more than five minutes ahead of the clock of Grist is refused (400), as are the other dates of the side service. A `PUT members/` with an empty list is refused while the site has members: an organization that exists empties its site by the events of its members. A deletion of the organization empties the site whatever the dates.
+- Limits: a list that removes many people at once is applied as is; the side service is trusted to read a complete directory.
+
+## 2026-12-24, [Product] A deleted organization empties its site and keeps it
+
+- Decision: when an organization is deleted, its members leave its site and the site is marked; nothing is erased, and the documents keep their owners and their accesses. The site comes back with the organization.
+- Decided by: not decided yet, agent default closest to Docs, to be confirmed by Crash-- (CTO)
+- Why: Docs erases nothing when an organization goes.
+- Scope: a person who leaves an organization leaves its site the same way; her documents do not move.

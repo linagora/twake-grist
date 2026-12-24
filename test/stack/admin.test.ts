@@ -192,7 +192,8 @@ test("S1/S12/S11: moves between drives, by the owner only, dated", async () => {
   const run = Date.now().toString(36);
   const [one, two] = [`move-one-${run}`, `move-two-${run}`];
   const ACME = INSTANCE("acme");
-  const t = (s: number) => new Date(Date.UTC(2027, 0, 1, 0, 0, s)).toISOString();
+  const start = Date.now();
+  const t = (s: number) => new Date(start + s * 1000).toISOString();
   const grantsOfDoc = async () => (await admin("GET", `/documents/${docId}/`)).body.grants.map((g: any) => g.source_id).sort();
   // S11: an editor may not take the document into a drive
   const byBob = await gesture({ field: "move", as_of: t(1), author_instance: INSTANCE("bob"), arrived: { source_id: one, owner_instance: ACME, name: "One" } });
