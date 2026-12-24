@@ -1,0 +1,239 @@
+import { ApiError } from "app/common/ApiError";
+import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
+import { expressWrap } from "app/server/lib/expressWrap";
+import log from "app/server/lib/log";
+import { siteDomainsOf } from "app/server/lib/twake/siteNames";
+import { asOfParam } from "app/server/lib/twake/store";
+
+import * as express from "express";
+
+/**
+ * One team site of Grist per organization of the Workplace, known by the id of the organization, never by its name.
+ * Its members are the people of the organization, as `members` of the site: Grist suggests them in its share dialog,
+ * and gives them no document. The account of the installation (GRIST_DEFAULT_EMAIL) makes the site and is its only
+ * owner; an admin of the organization is a member like the others.
+ */
+
+export interface Site {
+  organization_id: string;
+  org_id: number;
+  domain: string;
+  deleted: boolean;
+}
+
+/** The account of the installation, which acts on the sites */
+async function installationAccount(db: HomeDBManager) {
+  const email = process.env.GRIST_DEFAULT_EMAIL;
+  if (!email) { throw new ApiError("GRIST_DEFAULT_EMAIL is not set: no account makes the sites", 503); }
+  return db.getUserByLogin(email);
+}
+
+export async function siteOf(db: HomeDBManager, organizationId: string): Promise<Site | null> {
+  const rows: { org_id: number, domain: string, deleted_at: Date | null }[] = await db.connection.query(
+    `SELECT s.org_id, o.domain, s.deleted_at FROM twake_sites s JOIN orgs o ON o.id = s.org_id
+      WHERE s.organization_id = $1`, [organizationId]);
+  const row = rows[0];
+  return row ? { organization_id: organizationId, org_id: row.org_id, domain: row.domain, deleted: Boolean(row.deleted_at) } : null;
+}
+
+/** The organization of the Workplace a team site stands for; null for a personal site or a site made in Grist */
+export async function organizationOfOrg(db: HomeDBManager, orgId: number): Promise<string | null> {
+  const rows: { organization_id: string }[] = await db.connection.query(
+    `SELECT organization_id FROM twake_sites WHERE org_id = $1`, [orgId]);
+  return rows[0]?.organization_id ?? null;
+}
+
+/** Makes the site of an organization, or renames it; a deleted organization that comes back gets its site back */
+export async function ensureSite(db: HomeDBManager, organizationId: string, name: string) {
+  const known = await siteOf(db, organizationId);
+  const account = await installationAccount(db);
+  if (known) {
+    if (name) { db.unwrapQueryResult(await db.updateOrg({ userId: account.id }, known.org_id, { name })); }
+    await db.connection.query(`UPDATE twake_sites SET deleted_at = NULL WHERE organization_id = $1`, [organizationId]);
+    return { site: { ...known, deleted: false }, created: false };
+  }
+  let lastError = "";
+  for (const domain of siteDomainsOf(organizationId)) {
+    const made = await db.connection.transaction(async (m) => {
+      const result = await db.addOrg(account, { name: name || organizationId, domain },
+        { setUserAsOwner: false, useNewPlan: true }, m);
+      if (result.status !== 200) { return { error: result.errMessage ?? String(result.status) }; }
+      const orgId = result.data!.id;
+      // Two deliveries at once: the first one written stays, the second rolls its site back
+      const kept: { org_id: number }[] = await m.query(
+        `INSERT INTO twake_sites (organization_id, org_id) VALUES ($1, $2)
+          ON CONFLICT (organization_id) DO UPDATE SET organization_id = EXCLUDED.organization_id RETURNING org_id`,
+        [organizationId, orgId]).then((r: any) => Array.isArray(r[0]) ? r[0] : r);
+      if (kept[0].org_id !== orgId) { throw new RaceLost(); }
+      return { orgId, domain };
+    }).catch((err) => {
+      if (err instanceof RaceLost) { return { raced: true as const }; }
+      // checkSubdomainValidity throws on a domain Grist keeps: the next one is tried
+      return { error: (err as Error).message };
+    });
+    if ("raced" in made) { return { site: (await siteOf(db, organizationId))!, created: false }; }
+    if ("orgId" in made) {
+      return { site: { organization_id: organizationId, org_id: made.orgId!, domain: made.domain!, deleted: false }, created: true };
+    }
+    lastError = made.error;
+    log.warn(`twake: site of ${organizationId} not made as ${domain}: ${lastError}`);
+  }
+  throw new ApiError(`the site of the organization could not be made: ${lastError}`, 500);
+}
+
+class RaceLost extends Error {}
+
+/** The people of a site who are its members, by e-mail: not its owners, not the guests of its documents */
+async function membersOf(db: HomeDBManager, accountId: number, orgId: number): Promise<Set<string>> {
+  const access = db.unwrapQueryResult(await db.getOrgAccess({ userId: accountId }, orgId));
+  return new Set(access.users.filter((u) => u.access === "members").map((u) => u.email.toLowerCase()));
+}
+
+async function applyDelta(db: HomeDBManager, accountId: number, orgId: number, users: Record<string, "members" | null>) {
+  // The account of the installation owns the site: a member with its e-mail would demote it
+  delete users[(process.env.GRIST_DEFAULT_EMAIL ?? "").trim().toLowerCase()];
+  if (!Object.keys(users).length) { return; }
+  db.unwrapQueryResult(await db.updateOrgPermissions({ userId: accountId }, orgId, { users }));
+}
+
+type Changes = Record<string, "members" | null>;
+
+/** Keeps the date of a change about a person in a site, unless a later one is kept; whether it was kept */
+async function keepMemberDate(m: { query: (sql: string, params: unknown[]) => Promise<any> }, organizationId: string,
+  email: string, at: Date): Promise<boolean> {
+  const kept = await m.query(
+    `INSERT INTO twake_site_members (organization_id, email, at) VALUES ($1, $2, $3)
+      ON CONFLICT (organization_id, email) DO UPDATE SET at = EXCLUDED.at
+      WHERE twake_site_members.at <= EXCLUDED.at RETURNING email`,
+    [organizationId, email, at]).then((r: any) => Array.isArray(r[0]) ? r[0] : r);
+  return kept.length > 0;
+}
+
+/**
+ * Writes the changes about members dated `at`, and keeps that date per person: a change older than the one kept for her
+ * changes nothing, as events are retried and arrive out of order. Returns what was written.
+ */
+async function writeMembers(db: HomeDBManager, site: Site, at: Date, plan: (current: Set<string>) => Changes) {
+  const account = await installationAccount(db);
+  return db.connection.transaction(async (m) => {
+    // One writer per site, so a date and its change are not interleaved with another's. The rights are written on
+    // another connection of the pool: the wait is bounded, a writer that gives up is retried by the side service
+    await m.query("SET LOCAL lock_timeout = '10s'");
+    await m.query("SELECT 1 FROM twake_sites WHERE organization_id = $1 FOR UPDATE", [site.organization_id]);
+    const current = await membersOf(db, account.id, site.org_id);
+    const users: Changes = {};
+    for (const [email, role] of Object.entries(plan(current))) {
+      const kept = await keepMemberDate(m, site.organization_id, email, at);
+      // Only a member leaves: an owner of the site, or a guest of one of its documents, keeps what she has
+      if (kept && current.has(email) !== Boolean(role)) { users[email] = role; }
+    }
+    await applyDelta(db, account.id, site.org_id, users);
+    return users;
+  });
+}
+
+const emails = (value: unknown): string[] => {
+  if (!Array.isArray(value) || !value.every((e) => typeof e === "string" && e.includes("@"))) {
+    throw new ApiError("a list of e-mails", 400);
+  }
+  return [...new Set(value.map((e: string) => e.trim().toLowerCase()))];
+};
+
+/**
+ * The routes of the side service for the sites, under /twake/ like the others. Each one may be played again: the
+ * same call gives the same site and the same members.
+ */
+export function addSiteEndpoints(app: express.Express, admin: express.RequestHandler[], db: () => HomeDBManager) {
+  // A missing site is named: the side service tells it from a route Grist does not have
+  const requiredSite = async (organizationId: string, res: express.Response) => {
+    const site = await siteOf(db(), organizationId);
+    if (!site) { res.status(404).json({ reason: "no_site" }); }
+    return site;
+  };
+
+  // The site of an organization, made or renamed
+  app.put("/twake/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const { site, created } = await ensureSite(db(), req.params.organizationId, name);
+    res.status(created ? 201 : 200).json(site);
+  }));
+
+  app.get("/twake/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
+    const site = await requiredSite(req.params.organizationId, res);
+    if (!site) { return; }
+    const account = await installationAccount(db());
+    res.json({ ...site, members: [...await membersOf(db(), account.id, site.org_id)].sort() });
+  }));
+
+  // The complete list of the members of an organization, read at as_of: those missing join, those no longer in it leave
+  app.put("/twake/sites/:organizationId/members/", ...admin, expressWrap(async (req, res) => {
+    const site = await requiredSite(req.params.organizationId, res);
+    if (!site) { return; }
+    const wanted = new Set(site.deleted ? [] : emails(req.body?.members));
+    const users = await writeMembers(db(), site, asOfParam(req.body?.as_of), (current) => {
+      // An organization that still exists empties its site one departure at a time, by the events of its members
+      if (!site.deleted && !wanted.size && current.size) { throw new ApiError("an empty list of members", 400); }
+      return Object.fromEntries([
+        ...[...wanted].filter((e) => !current.has(e)).map((e) => [e, "members" as const]),
+        ...[...current].filter((e) => !wanted.has(e)).map((e) => [e, null]),
+      ]);
+    });
+    res.json({ added: Object.values(users).filter(Boolean).length, removed: Object.values(users).filter((r) => !r).length });
+  }));
+
+  // Who joined and who left the organization, at `at`
+  app.post("/twake/sites/:organizationId/members/", ...admin, expressWrap(async (req, res) => {
+    const organizationId = req.params.organizationId;
+    const site = await siteOf(db(), organizationId);
+    if (!site) {
+      // A departure before the site is made is dated all the same: an older arrival does not bring the person in later
+      const at = asOfParam(req.body?.at);
+      for (const email of emails(req.body?.remove ?? [])) { await keepMemberDate(db().connection, organizationId, email, at); }
+      res.status(404).json({ reason: "no_site" });
+      return;
+    }
+    const add = site.deleted ? [] : emails(req.body?.add ?? []);
+    const remove = emails(req.body?.remove ?? []);
+    await writeMembers(db(), site, asOfParam(req.body?.at), () => Object.fromEntries([
+      ...add.map((e) => [e, "members" as const]),
+      ...remove.map((e) => [e, null]),
+    ]));
+    res.json({});
+  }));
+
+  /**
+   * The organization is deleted: its members leave the site, its documents stay with their owners and their
+   * accesses. The site is kept, marked, and comes back if the organization does.
+   */
+  app.delete("/twake/sites/:organizationId/", ...admin, expressWrap(async (req, res) => {
+    const site = await requiredSite(req.params.organizationId, res);
+    if (!site) { return; }
+    const account = await installationAccount(db());
+    const current = await membersOf(db(), account.id, site.org_id);
+    await applyDelta(db(), account.id, site.org_id, Object.fromEntries([...current].map((e) => [e, null])));
+    await db().connection.query(
+      `UPDATE twake_sites SET deleted_at = COALESCE(deleted_at, now()) WHERE organization_id = $1`, [site.organization_id]);
+    res.status(204).end();
+  }));
+}
+
+/**
+ * A person of an organization joins its site, if it has one and she is not in it yet, at her creation from
+ * user.created. Not at a session: the organization a person had at her login stays in Grist after she leaves it.
+ * Dated like the other changes of members: a replay older than her departure changes nothing.
+ */
+export async function joinSite(db: HomeDBManager, organizationId: string, email: string, at: Date) {
+  const site = await siteOf(db, organizationId);
+  if (!site || site.deleted || await isSiteMember(db, site.org_id, email)) { return false; }
+  const users = await writeMembers(db, site, at, () => ({ [email.toLowerCase()]: "members" }));
+  return Object.keys(users).length > 0;
+}
+
+/** Whether a person is in a site by a role of the site itself, not as a guest of one of its documents */
+export async function isSiteMember(db: HomeDBManager, orgId: number, email: string): Promise<boolean> {
+  const rows: unknown[] = await db.connection.query(
+    `SELECT 1 FROM acl_rules a JOIN groups g ON g.id = a.group_id JOIN group_users gu ON gu.group_id = g.id
+       JOIN logins l ON l.user_id = gu.user_id
+      WHERE a.org_id = $1 AND g.name <> 'guests' AND l.email = lower($2) LIMIT 1`, [orgId, email]);
+  return rows.length > 0;
+}

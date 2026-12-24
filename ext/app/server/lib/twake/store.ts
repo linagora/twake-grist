@@ -1,3 +1,4 @@
+import { ApiError } from "app/common/ApiError";
 import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { bareInstance } from "app/server/lib/twake/events";
 
@@ -57,7 +58,34 @@ const TABLES = [
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (doc_id, source_kind, source_id)
   )`,
+  // The team site of an organization of the Workplace, by the id of the organization; marked when it is deleted
+  `CREATE TABLE IF NOT EXISTS twake_sites (
+    organization_id varchar PRIMARY KEY,
+    org_id integer NOT NULL UNIQUE,
+    deleted_at timestamptz
+  )`,
+  // The date of the last change about a person in a site, so that an older one changes nothing
+  `CREATE TABLE IF NOT EXISTS twake_site_members (
+    organization_id varchar NOT NULL,
+    email varchar NOT NULL,
+    at timestamptz NOT NULL,
+    PRIMARY KEY (organization_id, email)
+  )`,
 ];
+
+/** How far ahead of the clock of Grist a date of the side service may be */
+const CLOCK_SKEW_MS = 5 * 60_000;
+
+/**
+ * A date given by the side service, for the guards against events delivered late. A date in the future is refused:
+ * kept, it would make every later change look older.
+ */
+export function asOfParam(value: unknown): Date {
+  const at = typeof value === "string" ? new Date(value) : null;
+  if (!at || isNaN(at.getTime())) { throw new ApiError("as_of is required", 400); }
+  if (at.getTime() > Date.now() + CLOCK_SKEW_MS) { throw new ApiError("as_of is in the future", 400); }
+  return at;
+}
 
 export async function ensureTables(db: HomeDBManager) {
   if (db.connection.options.type !== "postgres") {

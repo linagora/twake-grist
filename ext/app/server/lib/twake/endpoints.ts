@@ -4,6 +4,8 @@ import { GristServer } from "app/server/lib/GristServer";
 import { addAdminEndpoints } from "app/server/lib/twake/admin";
 import { addBrowserEndpoints } from "app/server/lib/twake/browser";
 import { Publisher } from "app/server/lib/twake/publisher";
+import { addSiteEndpoints, joinSite } from "app/server/lib/twake/sites";
+import { asOfParam } from "app/server/lib/twake/store";
 
 import { timingSafeEqual } from "crypto";
 import * as express from "express";
@@ -49,6 +51,8 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
   app.post("/twake/users/", ...admin, expressWrap(async (req, res) => {
     const email = requiredString(req.body, "email");
     const sub = requiredString(req.body, "sub");
+    // Dated by the event; without a date, at the epoch: she only joins a site that has no dated change about her
+    const at = req.body.at === undefined ? new Date(0) : asOfParam(req.body.at);
     const before = await db().getExistingUserByLogin(email);
     const extra = {
       ...before?.options?.ssoExtraInfo,
@@ -58,8 +62,13 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
     };
     const name = typeof req.body.name === "string" && req.body.name ? req.body.name : before?.name || email;
     const user = await db().getUserByLoginWithRetry(email, { profile: { email, name, extra } });
+    // A member of an organization joins its site, if it was made before her
+    if (extra.organizationId) { await joinSite(db(), extra.organizationId, email, at); }
     res.status(before ? 200 : 201).json({ id: user.id, created: !before });
   }));
+
+  // The members of a large organization are written in one call
+  addSiteEndpoints(app, [requireAdminToken(process.env.TWAKE_ADMIN_TOKEN), express.json({ limit: "20mb" })], db);
 
   addBrowserEndpoints(gristServer, app, publisher);
 }

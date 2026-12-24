@@ -12,7 +12,8 @@ import {
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
 import {
-  allPeople, authorIdOf, GestureField, isNotStale, keepDate, ownerIdOf, peopleByIds, Person, useCreationProof, userIdOf,
+  allPeople, asOfParam, authorIdOf, GestureField, isNotStale, keepDate, ownerIdOf, peopleByIds, Person, useCreationProof,
+  userIdOf,
 } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
@@ -85,12 +86,6 @@ async function entryPointsOf(db: HomeDBManager, userId: number): Promise<EntryPo
 }
 
 const noDocument = (res: express.Response) => res.status(404).json({ reason: "no_document" });
-
-function asOfParam(value: unknown): Date {
-  const at = typeof value === "string" ? new Date(value) : null;
-  if (!at || isNaN(at.getTime())) { throw new ApiError("as_of is required", 400); }
-  return at;
-}
 
 const GESTURES: Record<string, { field: GestureField, event: EventType }> = {
   title: { field: "title_at", event: EVENT_TYPES.documentUpdated },
