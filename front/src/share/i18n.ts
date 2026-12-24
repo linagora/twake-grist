@@ -19,6 +19,11 @@ const WORDS: Record<string, Record<string, string>> = {
     "source.shared_drive": "Members of {name}, changed in the shared drive",
     "source.group": "Group {name}",
     "group.members": "{n} members",
+    "group.add": "Share with a group of the organization",
+    "group.role": "Role of the group",
+    "group.remove": "Stop sharing with {name}",
+    "group.refused": "The group could not be added.",
+    "group.unavailable": "The groups cannot be read now.",
   },
   fr: {
     "role.viewers": "Lecteur",
@@ -39,6 +44,11 @@ const WORDS: Record<string, Record<string, string>> = {
     "source.shared_drive": "Membres de {name}, à changer dans le drive partagé",
     "source.group": "Groupe {name}",
     "group.members": "{n} membres",
+    "group.add": "Partager avec un groupe de l'organisation",
+    "group.role": "Rôle du groupe",
+    "group.remove": "Ne plus partager avec {name}",
+    "group.refused": "Le groupe n'a pas pu être ajouté.",
+    "group.unavailable": "Les groupes ne peuvent pas être lus pour le moment.",
   },
 };
 

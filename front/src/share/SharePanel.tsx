@@ -5,20 +5,12 @@ import {
   Accesses, addGroup, EVERYONE, Group, loadAccesses, removeGroup, Role, ROLES, setAccess, setGroupRole,
 } from "./access";
 import { t } from "./i18n";
+import { groupOfSuggestion } from "./suggestions";
 
 type Member = Parameters<typeof MemberList>[0]["members"][number];
 
 /** The rows of the dialog that are grants of a group, not people */
 const GRANT = "grant:";
-/** A suggested group carries its directory entry in its id: `group:<organization>:<id in the directory>` */
-export const GROUP = "group:";
-export const groupOfSuggestion = (m: Member): Group | null => {
-  if (!m.id.startsWith(GROUP)) { return null; }
-  const [organizationId, ...rest] = m.id.slice(GROUP.length).split(":");
-  const externalId = rest.join(":");
-  return organizationId && externalId ? { organizationId, externalId, name: m.name ?? externalId } : null;
-};
-
 export interface SharePanelProps {
   docId: string;
   /** The e-mail of the person sharing, to tell what she may do */

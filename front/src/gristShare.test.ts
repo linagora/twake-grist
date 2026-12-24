@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Accesses } from "./share/access";
-import { docIdOfAccessRequests, renderSources, watchShareDialog } from "./gristShare";
+import { docIdOfAccessRequests, renderGroupField, renderSources, watchShareDialog } from "./gristShare";
 
 const accesses: Accesses = {
   people: [],
@@ -49,7 +49,7 @@ describe("the drives and groups in the share dialog of Grist", () => {
 
   it("is added once under the members, when the dialog opens on a document", async () => {
     const load = vi.fn(async () => accesses);
-    const stop = watchShareDialog(document, () => "D", load);
+    const stop = watchShareDialog(document, { docIdOf: () => "D", load });
     document.body.innerHTML = `<div class="modal"><div class="test-um-members"></div></div>`;
     await vi.waitFor(() => expect(document.querySelector("[data-twake-sources]")).not.toBeNull());
     expect(document.querySelector(".test-um-members")!.nextElementSibling!.hasAttribute("data-twake-sources")).toBe(true);
@@ -62,10 +62,58 @@ describe("the drives and groups in the share dialog of Grist", () => {
 
   it("is not added when the page names no document", async () => {
     const load = vi.fn(async () => accesses);
-    const stop = watchShareDialog(document, () => null, load);
+    const stop = watchShareDialog(document, { docIdOf: () => null, load });
     document.body.innerHTML = `<div class="test-um-members"></div>`;
     await new Promise((r) => setTimeout(r, 20));
     expect(load).not.toHaveBeenCalled();
     stop();
+  });
+
+  it("gives an owner the field of the groups and a way to take a group away, and nobody else", async () => {
+    const suggestGroups = vi.fn(async () => []);
+    const removeGroup = vi.fn(async () => null);
+    const stop = watchShareDialog(document, { docIdOf: () => "D", load: async () => accesses, suggestGroups, removeGroup });
+    document.body.innerHTML = `<div><div class="test-um-members"></div><button class="test-um-confirm"></button></div>`;
+    await vi.waitFor(() => expect(document.querySelector("[data-twake-group-field]")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>("[data-twake-sources] button")!.click();
+    expect(removeGroup).toHaveBeenCalledWith("D", "g");
+    stop();
+    document.body.innerHTML = "";
+    const stopReader = watchShareDialog(document, { docIdOf: () => "D", load: async () => accesses, suggestGroups });
+    document.body.innerHTML = `<div><div class="test-um-members"></div></div>`;
+    await vi.waitFor(() => expect(document.querySelector("[data-twake-sources]")).not.toBeNull());
+    expect(document.querySelector("[data-twake-group-field]")).toBeNull();
+    expect(document.querySelectorAll("[data-twake-sources] button")).toHaveLength(0);
+    stopReader();
+  });
+});
+
+describe("sharing with a group from the share dialog of Grist", () => {
+  afterEach(() => { document.body.innerHTML = ""; });
+
+  it("suggests the groups of the organization and shares with the one picked, in the role chosen", async () => {
+    const suggest = vi.fn(async () => [{ id: "group:acme:rh", name: "Équipe RH", isGroup: true, subtitle: "3 members" }]);
+    const add = vi.fn(async () => null);
+    const onAdded = vi.fn();
+    const field = renderGroupField(document, "D", suggest, onAdded, add);
+    document.body.append(field);
+    field.querySelector("select")!.value = "editors";
+    const input = field.querySelector("input")!;
+    input.value = "Équipe";
+    input.dispatchEvent(new Event("input"));
+    await vi.waitFor(() => expect(field.querySelector("li button")).not.toBeNull());
+    expect(field.querySelector("li button")!.textContent).toContain("Équipe RH");
+    field.querySelector<HTMLButtonElement>("li button")!.click();
+    await vi.waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(add).toHaveBeenCalledWith("D", { organizationId: "acme", externalId: "rh", name: "Équipe RH" }, "editors");
+  });
+
+  it("asks nothing under two letters", async () => {
+    const suggest = vi.fn(async () => []);
+    const field = renderGroupField(document, "D", suggest, () => {});
+    const input = field.querySelector("input")!;
+    input.value = "É";
+    input.dispatchEvent(new Event("input"));
+    expect(suggest).not.toHaveBeenCalled();
   });
 });

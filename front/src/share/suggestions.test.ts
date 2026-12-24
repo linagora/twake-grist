@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 
-import { groupOfSuggestion } from "./SharePanel";
-import { toSuggestions, withDirectoryCounts } from "./suggestions";
+import { groupOfSuggestion, toSuggestions, withDirectoryCounts } from "./suggestions";
 
 const label = (n: number) => `${n} members`;
 
@@ -37,5 +36,5 @@ it("a group says how many people the directory gives it, the person who shares i
 
 it("a picked group gives back its entry in the directory; a person gives none", () => {
   expect(groupOfSuggestion({ id: "group:acme:d6ae", name: "Équipe RH" })).toEqual({ organizationId: "acme", externalId: "d6ae", name: "Équipe RH" });
-  expect(groupOfSuggestion({ id: "bob@example.com", email: "bob@example.com" })).toBeNull();
+  expect(groupOfSuggestion({ id: "bob@example.com", name: "Bob" })).toBeNull();
 });
