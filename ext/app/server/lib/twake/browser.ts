@@ -5,14 +5,13 @@ import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import log from "app/server/lib/log";
 import { trustOrigin } from "app/server/lib/requestUtils";
-import { ownerIdOf } from "app/server/lib/twake/admin";
 import {
   grantEventOf, grantOf, grantsOf, grantsWithMembers, poseGrant, removeGrant, teamMembersOf, teamPeople,
 } from "app/server/lib/twake/grants";
 import { EVENT_TYPES, makeEvent, parsePlacement } from "app/server/lib/twake/events";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { sessionReply } from "app/server/lib/twake/session";
-import { homeWorkspace, keepCreationProof } from "app/server/lib/twake/store";
+import { homeWorkspace, keepCreationProof, ownerIdOf } from "app/server/lib/twake/store";
 
 import { createHash, randomBytes, randomUUID } from "crypto";
 import * as express from "express";
