@@ -255,8 +255,8 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   });
 
   /**
-   * A copy of a pointer made in Drive (M5, M6): a new document in the Home
-   * workspace of whoever copied, owned by her, without the shares of the source.
+   * A copy of a pointer made in Drive (M5, M6): a new document where the documents of whoever copied go, owned by
+   * her, without the shares of the source.
    * Made once per key: the key of a copy made before gives the same document.
    * Grist reads the source with a permit for it alone, and imports it as her.
    * 404 when the source is gone, 403 when she may not read it.
