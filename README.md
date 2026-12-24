@@ -16,7 +16,9 @@ The extension speaks the contract of the app `twake` of Docs, so that the side s
 - Grants: a shared drive or a group of an organization reaches a document through two team groups of Grist (writers, readers) tied to the groups of the document. Grist still decides who gets in, and the strongest role wins. Grist rebuilds the groups of a document when its owner limits what it inherits or moves it to another workspace; the extension ties the teams back right after. A document deleted for good leaves its drives.
 - A rename, trash or restore made in Grist dates its field, so that an older gesture from Drive does not undo it.
 - Routes of the side service, bearer `TWAKE_ADMIN_TOKEN` (closed when it is not set), never published:
-  - `POST /twake/users/`: a person made in advance, with her `sub`, instance and organization;
+  - `POST /twake/users/`: a person made in advance, with her `sub`, instance and organization; she joins the site of her organization when it exists, dated by `at` like the member routes;
+  - `PUT|GET|DELETE /twake/sites/:organization/`: the team site of an organization of the Workplace, made by the account of the installation (`GRIST_DEFAULT_EMAIL`), renamed, read with its members, or emptied and marked when the organization is deleted;
+  - `PUT|POST /twake/sites/:organization/members/`: its members by e-mail, whole (`PUT`, read at `as_of`) or who joined and who left (`POST`, at `at`), as `members` of the site, who see no document by it; a change older than the last one about a person is ignored. Without a site, every route but the `PUT` that makes it answers 404 `{"reason":"no_site"}`;
   - `GET /twake/users/`: every person the Workplace knows;
   - `POST /twake/entry-points/`: the documents of up to 200 people (`people`, `instances`, `within`);
   - `GET /twake/documents/:id/`: a document, its owners, its people (members of a grant marked `managed`) and its grants;
@@ -33,7 +35,9 @@ The extension speaks the contract of the app `twake` of Docs, so that the side s
   - `GET /twake-ui/share/`: the share dialog, the service of the intent SHARE that Drive frames (`frame-ancestors`: `TWAKE_SHARE_FRAME_ANCESTORS`, none when it is not set);
   - `/twake-ui/static/`: the front (`bar.js`, `share.js`).
 
-Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login. The state of the extension (`twake_gestures`, `twake_sources`, `twake_source_members`, `twake_grants`, `twake_copies`) is made at startup, on Postgres only.
+Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,organizationId`) at each login. The state of the extension (`twake_gestures`, `twake_sources`, `twake_source_members`, `twake_grants`, `twake_copies`, `twake_sites`, `twake_site_members`) is made at startup, on Postgres only.
+
+Set `GRIST_ORG_CREATION_ANYONE=false` and `GRIST_PERSONAL_ORGS=true`: only the side service makes team sites, and a personal account keeps her personal site. Leave `GRIST_SINGLE_ORG` unset.
 
 ## Front
 
