@@ -30,10 +30,13 @@ const api = async (who: Browser, method: string, path: string, body?: unknown) =
   return { status: res.status, body: await res.json().catch(() => null) };
 };
 const drive = (sharingId: string, s: number, name = "Projet Alpha", owner = "alice") => admin("PUT", `/drives/${sharingId}/`, {
-  instance: `https://${INSTANCE(owner)}/`, organization_id: ACME, name, root_id: `${sharingId}-root`, at: at(s),
+  instance: `https://${INSTANCE(owner)}/`, organization_id: ACME, owner_email: `${owner}@grist-drive.test`, name,
+  root_id: `${sharingId}-root`, at: at(s),
 });
-const remove = (sharingId: string, s: number, permanent = false, owner = "alice") => admin("POST",
-  `/drives/${sharingId}/remove`, { instance: `https://${INSTANCE(owner)}/`, at: at(s), permanent });
+const remove = (sharingId: string, s: number, permanent = false, owner = "alice", reason: string | null = "trashed") =>
+  admin("POST", `/drives/${sharingId}/remove`, { instance: `https://${INSTANCE(owner)}/`, at: at(s), permanent, reason });
+const rename = (sharingId: string, s: number, name: string) => admin("POST", `/drives/${sharingId}/rename`,
+  { instance: `https://${INSTANCE("alice")}/`, name, at: at(s) });
 
 before(async () => {
   events = await listen(`drives-${run}`);
@@ -105,12 +108,12 @@ test("the root of a removed drive back from the trash takes its workspace back, 
   await admin("PUT", "/grants/members/", { source_kind: "shared_drive", source_id: back, as_of: at(10), members: [{ email: ALICE }] });
   await remove(back, 11);
   assert.equal((await restore(12, "bob")).status, 409);
-  assert.deepEqual(await restore(12), { status: 200, body: { state: "live" } });
+  assert.deepEqual(await restore(12), { status: 200, body: { state: "revoked" } });
   const ws = await api(alice, "GET", `/api/workspaces/${id}`);
   assert.equal(ws.status, 200, JSON.stringify(ws.body));
   assert.equal(ws.body.removedAt ?? null, null);
   // Played again, or older than a new removal: nothing
-  assert.deepEqual(await restore(12), { status: 200, body: { state: "live" } });
+  assert.deepEqual(await restore(12), { status: 200, body: { state: "revoked" } });
   await remove(back, 14);
   assert.deepEqual(await restore(13), { status: 200, body: { state: "removed" } });
   await remove(back, 15, true);
@@ -194,6 +197,70 @@ test("a root shared again takes back the workspace of its earlier drive, out of 
   assert.deepEqual((await admin("GET", `/drives/${first}/`)).body, { sharing_id: first, workspace_id: null, state: "removed" });
   await remove(first, 4, true);
   assert.equal((await api(bob, "GET", `/api/workspaces/${id}`)).status, 200);
+});
+
+test("a drive its owner stops sharing stays hers in the team site, and its members lose it", async () => {
+  const kept = `kept-${run}`;
+  const made = await admin("PUT", `/drives/${kept}/`, {
+    instance: `https://${INSTANCE("alice")}/`, organization_id: ACME, owner_email: ALICE, name: "Archives",
+    root_id: `${kept}-root`, at: at(1),
+  });
+  const id = made.body.workspace_id;
+  await admin("PUT", "/grants/members/", { source_kind: "shared_drive", source_id: kept, as_of: at(1), members: [{ email: BOB }] });
+  assert.equal((await api(bob, "GET", `/api/workspaces/${id}`)).body.access, "editors");
+  const byBob = (await api(bob, "POST", `/api/workspaces/${id}/docs`, { name: `By bob ${run}` })).body;
+  assert.deepEqual((await remove(kept, 2, false, "alice", "revoked")).body, { state: "revoked" });
+  const ws = await api(alice, "GET", `/api/workspaces/${id}`);
+  assert.equal(ws.body.access, "owners", JSON.stringify(ws.body));
+  assert.equal(ws.body.removedAt ?? null, null);
+  assert.equal((await api(alice, "POST", `/api/workspaces/${id}/docs`, { name: `Notes ${run}` })).status, 200);
+  assert.equal((await api(alice, "GET", `/api/docs/${byBob}`)).status, 200);
+  // bob keeps only the document he made, which Grist gives its creator: he sees no other document of the workspace
+  const bobWs = await api(bob, "GET", `/api/workspaces/${id}`);
+  assert.deepEqual(bobWs.body.docs.map((d: { id: string }) => d.id), [byBob], JSON.stringify(bobWs.body));
+  assert.equal((await api(bob, "GET", `/api/docs/${byBob}`)).body.access, "owners");
+  // Played again, or a late creation: nothing; a rename no longer reaches it
+  assert.deepEqual((await remove(kept, 2, false, "alice", "revoked")).body, { state: "revoked" });
+  assert.equal((await drive(kept, 3)).body.state, "revoked");
+  assert.deepEqual((await rename(kept, 3, "Renamed")).body, { state: "revoked" });
+  // Its folder goes to the trash, then comes back: the workspace follows, still hers
+  assert.deepEqual((await remove(kept, 4)).body, { state: "removed" });
+  assert.ok((await api(alice, "GET", `/api/workspaces/${id}?showRemoved=1`)).body?.removedAt);
+  const back = await admin("POST", `/drives/${kept}/restore`, { instance: `https://${INSTANCE("alice")}/`, at: at(5) });
+  assert.deepEqual(back.body, { state: "revoked" });
+  assert.equal((await api(alice, "GET", `/api/workspaces/${id}`)).body.access, "owners");
+  assert.deepEqual((await remove(kept, 6, true)).body, { state: "destroyed" });
+  assert.equal((await api(alice, "GET", `/api/workspaces/${id}?showRemoved=1`)).status, 404);
+});
+
+test("a removal without reason, from an older stack, keeps the workspace", async () => {
+  const old = `old-${run}`;
+  const id = (await drive(old, 1)).body.workspace_id;
+  assert.deepEqual((await remove(old, 2, false, "alice", null)).body, { state: "revoked" });
+  assert.equal((await api(alice, "GET", `/api/workspaces/${id}?showRemoved=1`)).body.removedAt ?? null, null);
+});
+
+test("a root shared again takes back the workspace its owner kept", async () => {
+  const first = `kept1-${run}`;
+  const id = (await drive(first, 1)).body.workspace_id;
+  await remove(first, 2, false, "alice", "revoked");
+  const again = await admin("PUT", `/drives/kept2-${run}/`, {
+    instance: `https://${INSTANCE("alice")}/`, organization_id: ACME, name: "Again", root_id: `${first}-root`, at: at(3),
+  });
+  assert.equal(again.body.workspace_id, id, JSON.stringify(again.body));
+});
+
+test("renaming a drive renames its workspace, unless a newer name is known", async () => {
+  const named = `named-${run}`;
+  const id = (await drive(named, 1)).body.workspace_id;
+  await admin("PUT", "/grants/members/", { source_kind: "shared_drive", source_id: named, as_of: at(1), members: [{ email: ALICE }] });
+  assert.deepEqual((await rename(named, 2, "Projet Delta")).body, { state: "live" });
+  assert.equal((await api(alice, "GET", `/api/workspaces/${id}`)).body.name, "Projet Delta");
+  await rename(named, 1, "Too late");
+  await drive(named, 2, "Same date");
+  assert.equal((await api(alice, "GET", `/api/workspaces/${id}`)).body.name, "Projet Delta");
+  assert.deepEqual((await rename(`unknown-${run}`, 2, "Nobody")).body, { reason: "no_drive" });
+  assert.equal((await rename(named, 3, "")).status, 400);
 });
 
 test("a removal from another instance does not stop the drive of its owner", async () => {

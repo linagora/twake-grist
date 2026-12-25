@@ -84,6 +84,8 @@ const TABLES = [
     state varchar NOT NULL,
     at timestamptz NOT NULL
   )`,
+  // The owner of the drive, who keeps its workspace once she stops sharing it
+  "ALTER TABLE twake_drives ADD COLUMN IF NOT EXISTS owner_email varchar",
 ];
 
 /** How far ahead of the clock of Grist a date of the side service may be */

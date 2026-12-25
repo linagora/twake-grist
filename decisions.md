@@ -125,3 +125,17 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO), 2026-12-25
 - Why: sharing the same folder again finds the same documents in Grist, instead of an empty second workspace.
 - Scope: the documents already in the folder get the access of the new drive only when the stack tells them in the new drive (the indirect moves of the pointer series of cozy-stack); until then the grants of their documents still name the old drive.
+
+## 2026-12-25, [Product] A drive its owner stops sharing leaves its workspace to her
+
+- Decision: superseding the removal of 2026-12-24, `POST /twake-service/drives/:sharing_id/remove` reads the `reason` of `drive.removed`. `revoked` (the owner stops sharing, the folder stays in her Drive), or no reason: the workspace stays live and becomes the owner's alone, the teams of the drive leave it, and in a team site she gets it as an owner by the e-mail recorded at the creation of the drive (`owner_email`); the drive is `revoked`. `trashed` (the folder went to the trash of Drive), from live or revoked: the workspace goes to the trash of Grist, the drive is `removed`. `drive.restored` takes it back out, for the owner alone, only from `removed`, and the drive is `revoked` again. A destruction deletes it for good from any state. A root shared again takes the workspace of a revoked drive back too.
+- Decided by: Crash-- (CTO), 2026-12-25
+- Why: the folder stays in the Drive of its owner when she stops sharing it, so her Grist documents stay hers; she lost them (403) while she still had the folder.
+- Scope: an event without reason, from a stack before the reason, keeps the workspace, so that no document is lost. A drive recorded before `owner_email` was kept gives no owner access in a team site: the account of the installation still owns the workspace. A document created in a revoked workspace gets no pointer at the root of the folder, which is no longer a drive.
+
+## 2026-12-25, [Product] Renaming a drive renames its workspace
+
+- Decision: `drive.renamed` renames the workspace of a live drive, through `POST /twake-service/drives/:sharing_id/rename` (`instance`, `name`, `at`), when it is newer than what Grist knows of the drive. A drive unknown answers 404 `no_drive`; a drive no longer shared keeps its name.
+- Decided by: Crash-- (CTO), 2026-12-25
+- Why: the members find the workspace of a drive under the name of the drive.
+- Scope: a rename and a `drive.state` order by their dates, so a late one of either does not bring an old name back.
