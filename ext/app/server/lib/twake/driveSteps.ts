@@ -1,33 +1,45 @@
 /**
- * What an event about a shared drive does to its workspace, given what Grist knows of the drive. A removed drive never
- * comes back in the stack, so its removal and its destruction are final: an event delivered after them, whatever its
- * date, changes nothing. Only the root of a removed drive taken back out of the trash takes its workspace back out,
- * when it is newer than the removal. Two states of a live drive compare their dates, for its name.
+ * What an event about a shared drive does to its workspace, given what Grist knows of the drive. A drive that stops
+ * being active never comes back in the stack. Revoked, its root stays with its owner: the workspace stays hers, the
+ * members lose it. Removed, its root is in the trash of Drive: the workspace goes to the trash of Grist, and comes back
+ * out, still the owner's alone, when the root comes back, newer than the removal. Destroyed is final: an event delivered
+ * after it, whatever its date, changes nothing. Two states of a live drive compare their dates, for its name.
  */
 
-export type DriveState = "live" | "removed" | "destroyed";
+export type DriveState = "live" | "revoked" | "removed" | "destroyed";
 
 export interface DriveEvent {
-  kind: "ensure" | "remove" | "destroy" | "restore";
+  kind: "ensure" | "rename" | "revoke" | "remove" | "destroy" | "restore";
   at: Date;
 }
 
+export type DriveAction = "make" | "rename" | "keep" | "trash" | "delete" | "restore" | "touch";
+
 export function driveStep(known: { state: DriveState, at: Date } | null, event: DriveEvent):
-  { state: DriveState, action: "make" | "rename" | "trash" | "delete" | "restore" | "touch" | null } {
+  { state: DriveState, action: DriveAction | null } {
   if (known?.state === "destroyed") { return { state: "destroyed", action: null }; }
   const newer = known !== null && event.at.getTime() > known.at.getTime();
-  if (event.kind === "restore") {
-    if (known?.state === "removed" && newer) { return { state: "live", action: "restore" }; }
-    // Delivered before the removal it follows: its date keeps that older removal from trashing the workspace
-    if (known?.state === "live" && newer) { return { state: "live", action: "touch" }; }
-    return { state: known?.state ?? "live", action: null };
+  const same = { state: known?.state ?? "live", action: null };
+  switch (event.kind) {
+    case "destroy":
+      return { state: "destroyed", action: known ? "delete" : null };
+    case "restore":
+      if (known?.state === "removed" && newer) { return { state: "revoked", action: "restore" }; }
+      // Delivered before the removal it follows: its date keeps that older removal from trashing the workspace
+      if (known && newer) { return { state: known.state, action: "touch" }; }
+      return same;
+    case "remove":
+      if (!known) { return { state: "removed", action: null }; }
+      if (known.state === "removed" || !newer) { return same; }
+      return { state: "removed", action: "trash" };
+    case "revoke":
+      if (!known) { return { state: "revoked", action: null }; }
+      if (known.state !== "live" || !newer) { return same; }
+      return { state: "revoked", action: "keep" };
+    case "rename":
+      return known?.state === "live" && newer ? { state: "live", action: "rename" } : same;
+    case "ensure":
+      if (!known) { return { state: "live", action: "make" }; }
+      return known.state === "live" && newer ? { state: "live", action: "rename" } : same;
   }
-  if (event.kind === "destroy") { return { state: "destroyed", action: known ? "delete" : null }; }
-  if (known?.state === "removed") { return { state: "removed", action: null }; }
-  if (event.kind === "remove") {
-    if (known && !newer) { return { state: "live", action: null }; }
-    return { state: "removed", action: known ? "trash" : null };
-  }
-  if (!known) { return { state: "live", action: "make" }; }
-  return { state: "live", action: event.at.getTime() > known.at.getTime() ? "rename" : null };
 }
