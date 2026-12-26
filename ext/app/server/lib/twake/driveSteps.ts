@@ -15,6 +15,19 @@ export interface DriveEvent {
 
 export type DriveAction = "make" | "rename" | "keep" | "trash" | "delete" | "restore" | "touch";
 
+/**
+ * The direct accesses of a document to take off when people leave the workspace of its drive: Grist gives the creator
+ * of a document an access of its own, which leaving the workspace does not take away. `leaving` null is everyone but
+ * the kept ones. Null when nobody to take off has one.
+ */
+export function accessRemoval(users: { id: number, email: string, access: string | null }[],
+  keep: { ids: number[], email: string | null }, leaving: string[] | null): Record<string, null> | null {
+  const gone = users.filter((u) => u.access && !keep.ids.includes(u.id) &&
+    u.email.toLowerCase() !== keep.email?.toLowerCase() &&
+    (!leaving || leaving.includes(u.email.toLowerCase())));
+  return gone.length ? Object.fromEntries(gone.map((u) => [u.email, null])) : null;
+}
+
 export function driveStep(known: { state: DriveState, at: Date } | null, event: DriveEvent):
   { state: DriveState, action: DriveAction | null } {
   if (known?.state === "destroyed") { return { state: "destroyed", action: null }; }
