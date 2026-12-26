@@ -5,7 +5,7 @@ import { GristServer } from "app/server/lib/GristServer";
 import log from "app/server/lib/log";
 import { DriveState, driveStep } from "app/server/lib/twake/driveSteps";
 import { bareInstance, Placement } from "app/server/lib/twake/events";
-import { attachDriveTeams } from "app/server/lib/twake/grants";
+import { actorOf, attachDriveTeams, driveOwnerEmail, removeDocAccesses, siteOwnerOf } from "app/server/lib/twake/grants";
 import { installationAccount, siteOf } from "app/server/lib/twake/sites";
 import { asOfParam, keepCreationProof, ownerIdOf } from "app/server/lib/twake/store";
 
@@ -46,23 +46,10 @@ async function saveDrive(m: EntityManager, row: DriveRow) {
   [row.sharing_id, row.workspace_id, row.owner_instance, row.root_id, row.owner_email, row.state, row.at]);
 }
 
-/** The site of a workspace: owned by a person for a personal site, by nobody for a team site */
-async function siteOwnerOf(db: HomeDBManager, workspaceId: number): Promise<{ owner_id: number | null } | null> {
-  const rows: { owner_id: number | null }[] = await db.connection.query(
-    `SELECT o.owner_id FROM workspaces w JOIN orgs o ON o.id = w.org_id WHERE w.id = $1`, [workspaceId]);
-  return rows[0] ?? null;
-}
-
-/** Who acts on a workspace: the owner of its personal site, else the account of the installation, which owns team sites */
-async function actorOf(db: HomeDBManager, workspaceId: number): Promise<number | null> {
-  const site = await siteOwnerOf(db, workspaceId);
-  if (!site) { return null; }
-  return site.owner_id ?? (await installationAccount(db)).id;
-}
-
 /**
  * The workspace of a drive no longer shared stays with the owner of the drive alone: the teams of the drive leave it,
- * and in a team site she gets it as an owner by her own e-mail, as she owns it in her personal site.
+ * in a team site she gets it as an owner by her own e-mail, as she owns it in her personal site, and the others lose
+ * their own access to its documents.
  */
 async function keepForOwner(db: HomeDBManager, m: EntityManager, drive: DriveRow, workspaceId: number) {
   await attachDriveTeams(m, workspaceId, drive.sharing_id, false);
@@ -71,6 +58,7 @@ async function keepForOwner(db: HomeDBManager, m: EntityManager, drive: DriveRow
     db.unwrapQueryResult(await db.updateWorkspacePermissions({ userId: (await installationAccount(db)).id }, workspaceId,
       { users: { [drive.owner_email]: "owners" } }));
   }
+  await removeDocAccesses(db, m, workspaceId, await driveOwnerEmail(db, drive), null);
 }
 
 /** The site where the workspace of a new drive goes, and who makes it; null when the organization has no site yet */

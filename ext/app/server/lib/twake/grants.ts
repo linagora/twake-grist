@@ -1,6 +1,8 @@
 import { ApiError } from "app/common/ApiError";
 import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
-import { ownerIdOf, Person, peopleByIds } from "app/server/lib/twake/store";
+import { accessRemoval } from "app/server/lib/twake/driveSteps";
+import { installationAccount } from "app/server/lib/twake/sites";
+import { authorIdOf, ownerIdOf, Person, peopleByIds } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
 import { EntityManager } from "typeorm";
@@ -155,6 +157,87 @@ async function syncTeams(db: HomeDBManager, m: EntityManager, kind: string, id: 
   }
 }
 
+/** The site of a workspace: owned by a person for a personal site, by nobody for a team site */
+export async function siteOwnerOf(db: HomeDBManager, workspaceId: number): Promise<{ owner_id: number | null } | null> {
+  const rows: { owner_id: number | null }[] = await db.connection.query(
+    `SELECT o.owner_id FROM workspaces w JOIN orgs o ON o.id = w.org_id WHERE w.id = $1`, [workspaceId]);
+  return rows[0] ?? null;
+}
+
+/** Who acts on a workspace: the owner of its personal site, else the account of the installation, which owns team sites */
+export async function actorOf(db: HomeDBManager, workspaceId: number): Promise<number | null> {
+  const site = await siteOwnerOf(db, workspaceId);
+  if (!site) { return null; }
+  return site.owner_id ?? (await installationAccount(db)).id;
+}
+
+/**
+ * The owner of a drive: its owner_email, else the one person on the instance that owns it; null when unknown.
+ * shortcut: once an instance names its first holder only (twake_instance_holders), this must ask for that holder too.
+ */
+export async function driveOwnerEmail(db: HomeDBManager,
+  drive: { owner_email: string | null, owner_instance: string | null }): Promise<string | null> {
+  if (drive.owner_email) { return drive.owner_email; }
+  const id = await authorIdOf(db, drive.owner_instance!);
+  return id ? (await db.getUser(id))?.loginEmail ?? null : null;
+}
+
+/**
+ * Leaves the documents of the workspace of a drive, those in the trash included, to what they inherit from it, for the
+ * people who leave it (`leaving` null: all but the owner of the drive).
+ */
+export async function removeDocAccesses(db: HomeDBManager, m: EntityManager, workspaceId: number,
+  ownerEmail: string | null, leaving: string[] | null) {
+  const site = await siteOwnerOf(db, workspaceId);
+  // Without knowing who the owner is in a team site, taking off everyone would take her documents from her
+  if (!site || (!leaving && !ownerEmail && site.owner_id === null)) { return; }
+  const actorId = (await actorOf(db, workspaceId))!;
+  const keep = { email: ownerEmail,
+    ids: [actorId, db.getEveryoneUserId(), db.getAnonymousUserId()] };
+  const docs: { id: string }[] = await db.connection.query(
+    `SELECT id FROM docs WHERE workspace_id = $1 AND trunk_id IS NULL`, [workspaceId]);
+  for (const { id } of docs) {
+    const viewerId = await ownerIdOf(db, id);
+    if (!viewerId) { continue; }
+    const as = (userId: number) => ({ urlId: id, userId, showAll: true });
+    const access = db.unwrapQueryResult(await db.getDocAccess(as(viewerId)));
+    const users = accessRemoval(access.users, keep, leaving);
+    if (!users) { continue; }
+    // A document cut from its workspace is out of reach of the actor: another of its owners acts on it
+    let byId = access.users.find((u) => u.access === "owners" && !(u.email in users))?.id;
+    if (!byId) {
+      // Its owners all leave: it goes back under the workspace, or nobody would reach it
+      if (access.maxInheritedRole !== "owners") {
+        db.unwrapQueryResult(await db.updateDocPermissions(as(viewerId), { maxInheritedRole: "owners" }));
+        await relinkGrants(m, id);
+      }
+      byId = actorId;
+    }
+    db.unwrapQueryResult(await db.updateDocPermissions(as(byId), { users }));
+  }
+}
+
+/** The members who left a drive still shared lose the documents of its workspace, those they made too */
+async function leaveDriveDocs(db: HomeDBManager, m: EntityManager, kind: string, id: string, emails: string[],
+  emptied = false) {
+  if (kind !== "shared_drive" || !emails.length) { return; }
+  const drive: { workspace_id: number, owner_email: string | null, owner_instance: string | null }[] = await m.query(
+    `SELECT workspace_id, owner_email, owner_instance FROM twake_drives
+      WHERE sharing_id = $1 AND state = 'live' AND workspace_id IS NOT NULL`, [id]);
+  if (!drive.length) { return; }
+  // Read back: a removal delivered late leaves a member who came back since
+  const gone: { email: string }[] = await m.query(`SELECT email FROM twake_source_members
+    WHERE source_kind = $1 AND source_id = $2 AND removed AND email = ANY($3)`, [kind, id, emails]);
+  if (!gone.length) { return; }
+  let ownerEmail = drive[0].owner_email;
+  // The end of a drive empties its list, its owner included: in a team site, the list is acted on once she is known
+  if (emptied) {
+    ownerEmail = await driveOwnerEmail(db, drive[0]);
+    if (!ownerEmail && (await siteOwnerOf(db, drive[0].workspace_id))?.owner_id === null) { return; }
+  }
+  await removeDocAccesses(db, m, drive[0].workspace_id, ownerEmail, gone.map((g) => g.email));
+}
+
 export interface Change { emails: string[], removed: string[] }
 
 /**
@@ -188,6 +271,7 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
     [kind, id, asOf]);
   await m.query(`UPDATE twake_sources SET members_as_of = $3 WHERE source_kind = $1 AND source_id = $2`, [kind, id, asOf]);
   await syncTeams(db, m, kind, id);
+  await leaveDriveDocs(db, m, kind, id, newlyGone.map((g) => g.email), !listed.size);
   return { emails: [...listed], removed: gone.map((g) => g.email), newlyGone: newlyGone.map((g) => g.email) };
 }
 
@@ -209,7 +293,9 @@ export async function changeMembers(db: HomeDBManager, m: EntityManager, kind: s
   for (const x of change.add) { await write(x, false); }
   for (const x of change.remove) { await write(x, true); }
   await syncTeams(db, m, kind, id);
-  return { emails: change.add.map((x) => x.email.toLowerCase()), removed: change.remove.map((x) => x.email.toLowerCase()) };
+  const removed = change.remove.map((x) => x.email.toLowerCase());
+  await leaveDriveDocs(db, m, kind, id, removed);
+  return { emails: change.add.map((x) => x.email.toLowerCase()), removed };
 }
 
 /** The members of a source, as a grant keeps those it was last reported with */

@@ -1,7 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { driveStep, type DriveState } from "../../ext/app/server/lib/twake/driveSteps.ts";
+import { accessRemoval, driveStep, type DriveState } from "../../ext/app/server/lib/twake/driveSteps.ts";
+
+test("those who leave lose their own access to a document, never the owner of the drive nor the kept accounts", () => {
+  const users = [
+    { id: 1, email: "install@example.net", access: "owners" },
+    { id: 2, email: "Alice@example.net", access: "owners" },
+    { id: 3, email: "bob@example.net", access: "owners" },
+    { id: 4, email: "carol@example.net", access: "viewers" },
+    { id: 5, email: "erin@example.net", access: null },
+  ];
+  const keep = { ids: [1], email: "alice@example.net" };
+  assert.deepEqual(accessRemoval(users, keep, null), { "bob@example.net": null, "carol@example.net": null });
+  assert.deepEqual(accessRemoval(users, keep, ["carol@example.net", "alice@example.net"]), { "carol@example.net": null });
+  assert.equal(accessRemoval(users, keep, ["erin@example.net"]), null);
+});
 
 const T1 = new Date("2026-12-24T10:00:00Z");
 const T2 = new Date("2026-12-24T11:00:00Z");

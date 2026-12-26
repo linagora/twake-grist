@@ -38,6 +38,14 @@ const remove = (sharingId: string, s: number, permanent = false, owner = "alice"
 const rename = (sharingId: string, s: number, name: string) => admin("POST", `/drives/${sharingId}/rename`,
   { instance: `https://${INSTANCE("alice")}/`, name, at: at(s) });
 
+/** A document of alice, cut from the workspace and shared with bob by e-mail */
+const cutAndShared = async (id: number) => {
+  const doc = (await api(alice, "POST", `/api/workspaces/${id}/docs`, { name: `Hers ${run}` })).body;
+  const delta = { maxInheritedRole: null, users: { [BOB]: "viewers" } };
+  assert.equal((await api(alice, "PATCH", `/api/docs/${doc}/access`, { delta })).status, 200);
+  return doc;
+};
+
 before(async () => {
   events = await listen(`drives-${run}`);
   assert.ok([200, 201].includes((await admin("PUT", `/sites/${ACME}/`, { name: "Acme" })).status));
@@ -206,19 +214,30 @@ test("a drive its owner stops sharing stays hers in the team site, and its membe
     root_id: `${kept}-root`, at: at(1),
   });
   const id = made.body.workspace_id;
-  await admin("PUT", "/grants/members/", { source_kind: "shared_drive", source_id: kept, as_of: at(1), members: [{ email: BOB }] });
+  await admin("PUT", "/grants/members/", { source_kind: "shared_drive", source_id: kept, as_of: at(1),
+    members: [{ email: ALICE }, { email: BOB }] });
   assert.equal((await api(bob, "GET", `/api/workspaces/${id}`)).body.access, "editors");
   const byBob = (await api(bob, "POST", `/api/workspaces/${id}/docs`, { name: `By bob ${run}` })).body;
+  // Out of reach of the workspace, and in the trash: bob loses those too
+  const cut = (await api(bob, "POST", `/api/workspaces/${id}/docs`, { name: `Cut ${run}` })).body;
+  assert.equal((await api(bob, "PATCH", `/api/docs/${cut}/access`, { delta: { maxInheritedRole: null } })).status, 200);
+  assert.ok([403, 404].includes((await api(alice, "GET", `/api/docs/${cut}`)).status));
+  const hers = await cutAndShared(id);
+  const binned = (await api(bob, "POST", `/api/workspaces/${id}/docs`, { name: `Binned ${run}` })).body;
+  assert.equal((await api(bob, "POST", `/api/docs/${binned}/remove`)).status, 200);
   assert.deepEqual((await remove(kept, 2, false, "alice", "revoked")).body, { state: "revoked" });
   const ws = await api(alice, "GET", `/api/workspaces/${id}`);
   assert.equal(ws.body.access, "owners", JSON.stringify(ws.body));
   assert.equal(ws.body.removedAt ?? null, null);
   assert.equal((await api(alice, "POST", `/api/workspaces/${id}/docs`, { name: `Notes ${run}` })).status, 200);
-  assert.equal((await api(alice, "GET", `/api/docs/${byBob}`)).status, 200);
-  // bob keeps only the document he made, which Grist gives its creator: he sees no other document of the workspace
-  const bobWs = await api(bob, "GET", `/api/workspaces/${id}`);
-  assert.deepEqual(bobWs.body.docs.map((d: { id: string }) => d.id), [byBob], JSON.stringify(bobWs.body));
-  assert.equal((await api(bob, "GET", `/api/docs/${byBob}`)).body.access, "owners");
+  assert.equal((await api(alice, "POST", `/api/docs/${binned}/unremove`)).status, 200);
+  for (const doc of [byBob, cut, binned, hers]) {
+    assert.equal((await api(alice, "GET", `/api/docs/${doc}`)).status, 200);
+    assert.ok([403, 404].includes((await api(bob, "GET", `/api/docs/${doc}`)).status));
+  }
+  assert.ok([403, 404].includes((await api(bob, "GET", `/api/workspaces/${id}`)).status));
+  // What alice shares afterwards is taken back with the restoration of the folder
+  assert.equal((await api(alice, "PATCH", `/api/docs/${byBob}/access`, { delta: { users: { [BOB]: "viewers" } } })).status, 200);
   // Played again, or a late creation: nothing; a rename no longer reaches it
   assert.deepEqual((await remove(kept, 2, false, "alice", "revoked")).body, { state: "revoked" });
   assert.equal((await drive(kept, 3)).body.state, "revoked");
@@ -229,8 +248,98 @@ test("a drive its owner stops sharing stays hers in the team site, and its membe
   const back = await admin("POST", `/drives/${kept}/restore`, { instance: `https://${INSTANCE("alice")}/`, at: at(5) });
   assert.deepEqual(back.body, { state: "revoked" });
   assert.equal((await api(alice, "GET", `/api/workspaces/${id}`)).body.access, "owners");
+  assert.ok([403, 404].includes((await api(bob, "GET", `/api/docs/${byBob}`)).status));
   assert.deepEqual((await remove(kept, 6, true)).body, { state: "destroyed" });
   assert.equal((await api(alice, "GET", `/api/workspaces/${id}?showRemoved=1`)).status, 404);
+});
+
+test("a member who leaves a drive still shared loses the documents he made in its workspace", async () => {
+  const left = `left-${run}`;
+  const id = (await drive(left, 1)).body.workspace_id;
+  const members = (s: number, list: string[]) => admin("PUT", "/grants/members/",
+    { source_kind: "shared_drive", source_id: left, as_of: at(s), members: list.map((email) => ({ email })) });
+  const change = (s: number, body: { add?: string[], remove?: string[] }) => admin("POST", "/grants/members/", {
+    source_kind: "shared_drive", source_id: left, at: at(s),
+    add: body.add?.map((email) => ({ email })), remove: body.remove?.map((email) => ({ email })),
+  });
+  await members(1, [ALICE, BOB]);
+  const make = async () => (await api(bob, "POST", `/api/workspaces/${id}/docs`, { name: `Leaving ${run}` })).body;
+  const first = await make();
+  const hers = await cutAndShared(id);
+  assert.equal((await members(2, [ALICE])).status, 200);
+  for (const doc of [first, hers]) {
+    assert.ok([403, 404].includes((await api(bob, "GET", `/api/docs/${doc}`)).status));
+    assert.equal((await api(alice, "GET", `/api/docs/${doc}`)).status, 200);
+  }
+  // The document cut from the workspace is hers
+  assert.equal((await api(alice, "GET", `/api/docs/${hers}/access`)).body.maxInheritedRole, null);
+  // Back in the drive, what he makes stays in its workspace when an older removal arrives late
+  await change(4, { add: [BOB] });
+  const second = await make();
+  await change(3, { remove: [BOB] });
+  assert.equal((await api(bob, "GET", `/api/docs/${second}`)).body.access, "owners");
+  assert.equal((await change(5, { remove: [BOB] })).status, 200);
+  assert.ok([403, 404].includes((await api(bob, "GET", `/api/docs/${second}`)).status));
+  assert.equal((await api(alice, "GET", `/api/docs/${second}`)).status, 200);
+});
+
+/** A drive in the site of acme, recorded without owner_email on the instance of `owner`, with a document of each member */
+const unnamedDrive = async (name: string, owner = "alice") => {
+  const made = await admin("PUT", `/drives/${name}/`, {
+    instance: `https://${INSTANCE(owner)}/`, organization_id: ACME, name, root_id: `${name}-root`, at: at(1),
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  await membersOfDrive(name, 1, [ALICE, BOB]);
+  const make = async (who: Browser) =>
+    (await api(who, "POST", `/api/workspaces/${made.body.workspace_id}/docs`, { name })).body as string;
+  return { alices: await make(alice), bobs: await make(bob) };
+};
+const assertOwnedByAlice = async (docs: { alices: string, bobs: string }) => {
+  assert.equal((await docOf(alice, docs.alices))?.access, "owners");
+  assert.equal(await docOf(bob, docs.bobs), null);
+};
+const restore = (name: string, s: number) => admin("POST", `/drives/${name}/restore`,
+  { instance: `https://${INSTANCE("alice")}/`, at: at(s) });
+
+test("a drive recorded without owner_email finds its owner by her instance when it is revoked", async () => {
+  const name = `unnamed-${run}`;
+  const docs = await unnamedDrive(name);
+  assert.equal((await remove(name, 2, false, "alice", "revoked")).status, 200);
+  await assertOwnedByAlice(docs);
+});
+
+test("a drive recorded without owner_email finds its owner by her instance when it comes back from the trash", async () => {
+  const name = `unnamed-back-${run}`;
+  const docs = await unnamedDrive(name);
+  assert.equal((await remove(name, 2)).status, 200);
+  assert.equal((await restore(name, 3)).status, 200);
+  await assertOwnedByAlice(docs);
+});
+
+test("an emptied drive recorded without owner_email finds its owner by her instance", async () => {
+  const name = `unnamed-emptied-${run}`;
+  const docs = await unnamedDrive(name);
+  assert.equal((await membersOfDrive(name, 2, [])).status, 200);
+  await assertOwnedByAlice(docs);
+  assert.equal((await remove(name, 3, false, "alice", "revoked")).status, 200);
+  await assertOwnedByAlice(docs);
+});
+
+test("an emptied drive without a known owner is revoked and its teams leave the workspace", async () => {
+  const name = `ownerless-${run}`;
+  await unnamedDrive(name, "nobody");
+  const db = database();
+  const teams = () => db.run(`SELECT count(*) FROM twake_drives d JOIN acl_rules a ON a.workspace_id = d.workspace_id
+    JOIN group_groups gg ON gg.group_id = a.group_id JOIN groups g ON g.id = gg.subgroup_id
+    WHERE d.sharing_id = '${name}' AND g.type = 'team'`);
+  try {
+    assert.deepEqual(await teams(), ["2"]);
+    assert.equal((await membersOfDrive(name, 2, [])).status, 200);
+    assert.deepEqual((await remove(name, 3, false, "nobody", "revoked")).body, { state: "revoked" });
+    assert.deepEqual(await teams(), ["0"]);
+  } finally {
+    db.close();
+  }
 });
 
 test("a removal without reason, from an older stack, keeps the workspace", async () => {

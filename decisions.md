@@ -139,3 +139,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO), 2026-12-25
 - Why: the members find the workspace of a drive under the name of the drive.
 - Scope: a rename and a `drive.state` order by their dates, so a late one of either does not bring an old name back.
+
+## 2026-12-26, [Product] A member who loses a drive loses the documents she made in its workspace
+
+- Decision: when the workspace of a drive goes back to its owner alone (revoked, restored), and when a member leaves a drive still shared, the direct accesses to its documents are taken off, those of their creator included. The documents are in the workspace, which the owner of the drive and the account of the installation own, and inherit from it.
+- Decided by: Crash-- (CTO), 2026-12-26, for the drive no longer shared and for the member who leaves a drive still shared
+- Why: the documents of the workspace of a drive belong to the drive, whoever created them.
+- Scope: a share by e-mail on such a document is taken off too, whoever made it. A team site knows the owner of the drive by `owner_email`, else by the one person on the instance of the drive (an agent session, to be confirmed by Crash-- (CTO)); the end of a drive waits for one. The grants of the drive on a document are closed by the member events.
