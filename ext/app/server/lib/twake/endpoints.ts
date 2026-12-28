@@ -4,6 +4,7 @@ import { GristServer } from "app/server/lib/GristServer";
 import { addAdminEndpoints } from "app/server/lib/twake/admin";
 import { addBrowserEndpoints } from "app/server/lib/twake/browser";
 import { addDriveEndpoints } from "app/server/lib/twake/drives";
+import { syncInstance } from "app/server/lib/twake/grants";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { addSiteEndpoints, joinSite } from "app/server/lib/twake/sites";
 import { asOfParam } from "app/server/lib/twake/store";
@@ -65,6 +66,8 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
     const user = await db().getUserByLoginWithRetry(email, { profile: { email, name, extra } });
     // A member of an organization joins its site, if it was made before her
     if (extra.organizationId) { await joinSite(db(), extra.organizationId, email, at); }
+    // A drive may name her by her instance alone: the teams get her now that she is known on it
+    if (extra.workplaceFqdn) { await syncInstance(db(), extra.workplaceFqdn); }
     res.status(before ? 200 : 201).json({ id: user.id, created: !before });
   }));
 

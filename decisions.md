@@ -300,3 +300,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Limit: a document deleted since its end is not opened, as opening it would make an empty one.
 - Limit: a document that never opens keeps its form published, and the event of the end goes to the dead letter queue after its tries.
 - Limit: on a root shared again, a form left for the old drive and published again since in the new one is unpublished when the old drive's next end comes.
+
+## 2026-12-28, [Architecture] A member of a drive is recognised by their instance, then by their e-mail
+
+- Decision: a member of a shared drive is matched by the host of their instance, then by their e-mail when one of the two has no instance; a member without an e-mail gets the documents too, and an e-mail never gives access to the account of another instance. A removal takes the row of its e-mail and leaves the one the same instance has under another e-mail. An e-mail told on another instance takes the access of the former one.
+- Decided by: the instance, then the e-mail, and the removal of each revoked e-mail: Crash-- (CTO), [linagora/cozy-stack#5754](https://github.com/linagora/cozy-stack/pull/5754#issuecomment-8163047182) and [linagora/cozy-stack#5768](https://github.com/linagora/cozy-stack/pull/5768). The e-mail told on another instance: to be confirmed by Crash-- (CTO).
+- Why: a member invited by their Twake address alone has no e-mail, and the e-mail of an invitation may no longer be theirs.
+- Scope: the grants of shared drives in the Grist extension and the tables that record their members.
