@@ -121,11 +121,13 @@ test("an author nobody knows, a document that is not there, a gesture Grist does
 test("the proof of a creation from Drive is used up once; a wrong one is refused", async () => {
   const wrong = await admin("POST", `/documents/${docId}/grants/`, { creation_proof: "nope", as_of: "2026-12-10T12:00:00Z" });
   assert.deepEqual(wrong, { status: 403, body: { reason: "no_proof" } });
-  const proof = (await events.events((e) => e.data?.placement?.dir_id === "admin"))
-    .find((e) => e.data?.placement?.dir_id === "admin")?.data.placement.proof;
-  if (!proof) { return; } // already read by the before hook: the route is checked by the wrong proof alone
-  assert.equal((await admin("POST", `/documents/${docId}/grants/`, { creation_proof: proof, as_of: "2026-12-10T12:00:00Z" })).status, 201);
-  assert.equal((await admin("POST", `/documents/${docId}/grants/`, { creation_proof: proof, as_of: "2026-12-10T12:00:00Z" })).status, 403);
+  // A side service uses the proof too, about 0.2 s after the creation: stop it for this test
+  const fresh = (await createFromDrive(alice, "alice", "admin-proof")).body!.id;
+  const proof = (await events.events((e) => e.data?.id === fresh && e.data?.placement))
+    .find((e) => e.data?.id === fresh && e.data?.placement).data.placement.proof;
+  const use = () => admin("POST", `/documents/${fresh}/grants/`, { creation_proof: proof, as_of: "2026-12-10T12:00:00Z" });
+  assert.deepEqual(await use(), { status: 200, body: { applied: true } });
+  assert.deepEqual(await use(), { status: 403, body: { reason: "no_proof" } });
 });
 
 test("a grant dated at the last move of the document or before is refused, like Docs", async () => {
