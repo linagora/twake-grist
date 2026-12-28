@@ -1,8 +1,9 @@
 import { ApiError } from "app/common/ApiError";
 import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { accessRemoval } from "app/server/lib/twake/driveSteps";
+import { bareInstance } from "app/server/lib/twake/events";
 import { installationAccount } from "app/server/lib/twake/sites";
-import { authorIdOf, ownerIdOf, Person, peopleByIds } from "app/server/lib/twake/store";
+import { authorIdOf, inTransaction, ownerIdOf, Person, peopleByIds } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
 import { EntityManager } from "typeorm";
@@ -16,6 +17,7 @@ import { EntityManager } from "typeorm";
  */
 
 export interface Member {
+  /** Empty for a member of a drive invited by her instance alone */
   email: string;
   sub?: string | null;
   workplace_fqdn?: string | null;
@@ -144,18 +146,56 @@ export async function grantById(m: EntityManager, id: string): Promise<GrantRow 
   return (await m.query(`SELECT * FROM twake_grants WHERE id = $1`, [id]))[0] ?? null;
 }
 
+/** A member of a source as its row keeps her; `email` and `workplace_fqdn` are empty when unknown */
+interface MemberRow {
+  email: string;
+  workplace_fqdn: string;
+  read_only: boolean;
+  removed: boolean;
+  at: Date;
+}
+
+interface Source { kind: string; id: string }
+
+const identityOf = (x: Member) => ({
+  email: x.email.toLowerCase(), workplace_fqdn: x.workplace_fqdn ? bareInstance(x.workplace_fqdn) : "",
+});
+
+/**
+ * The person of Grist a member of a source stands for, if she has a user. A member of a drive is recognised by her
+ * instance first, when one person is on it: the drive holds the e-mail of her invitation, which may change. An
+ * e-mail never joins two instances: "elsewhere" says that of the row is the e-mail of a person on another one, who
+ * takes nothing from it.
+ */
+async function userOfRow(m: EntityManager, kind: string,
+  row: MemberRow): Promise<{ id: number, email: string } | "elsewhere" | null> {
+  const instance = "lower(u.options::jsonb -> 'ssoExtraInfo' ->> 'workplaceFqdn')";
+  const select = `SELECT u.id, l.email, ${instance} AS instance FROM users u JOIN logins l ON l.user_id = u.id WHERE `;
+  const onDrive = kind === "shared_drive" && Boolean(row.workplace_fqdn);
+  if (onDrive) {
+    const onInstance = await m.query(`${select}${instance} = $1`, [row.workplace_fqdn]);
+    if (onInstance.length === 1) { return onInstance[0]; }
+  }
+  const byEmail = row.email ? (await m.query(`${select}l.email = $1`, [row.email]))[0] ?? null : null;
+  return onDrive && byEmail?.instance && byEmail.instance !== row.workplace_fqdn ? "elsewhere" : byEmail;
+}
+
 /** The people of a source as the team groups hold them: the members not removed */
 async function syncTeams(db: HomeDBManager, m: EntityManager, kind: string, id: string) {
   const teams = await sourceTeams(m, kind, id);
-  const rows: { email: string, read_only: boolean }[] = await m.query(
-    `SELECT email, read_only FROM twake_source_members WHERE source_kind = $1 AND source_id = $2 AND NOT removed`,
-    [kind, id]);
+  const rows: MemberRow[] = await m.query(
+    `SELECT * FROM twake_source_members WHERE source_kind = $1 AND source_id = $2 AND NOT removed`, [kind, id]);
   await m.query(`DELETE FROM group_users WHERE group_id = ANY($1)`, [[teams.write, teams.read]]);
   for (const row of rows) {
-    // A member who never signed in to Grist gets her user there, as a share by e-mail does
-    const user = await db.getUserByLoginWithRetry(row.email, { manager: m });
+    // A member who never signed in to Grist gets her user there, as a share by e-mail does. Without an e-mail there
+    // is nobody to make: she gets the access when her instance is made known
+    const user = await userOfRow(m, kind, row);
+    if (user === "elsewhere") { continue; }
+    const userId = user?.id
+      ?? (row.email ? (await db.getUserByLoginWithRetry(row.email, { manager: m })).id : null);
+    if (userId === null) { continue; }
     await m.query(`INSERT INTO group_users (group_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [row.read_only ? teams.read : teams.write, user.id]);
+      [row.read_only ? teams.read : teams.write, userId]);
   }
 }
 
@@ -220,7 +260,10 @@ export async function removeDocAccesses(db: HomeDBManager, m: EntityManager, wor
   }
 }
 
-/** The members who left a drive still shared lose the documents of its workspace, those they made too */
+/**
+ * The members who left a drive still shared lose the documents of its workspace, those they made too. `emails` are the
+ * e-mails of Grist of the people the change took off, none a live row still stands for.
+ */
 async function leaveDriveDocs(db: HomeDBManager, m: EntityManager, kind: string, id: string, emails: string[],
   emptied = false, endedOwner?: string) {
   if (kind !== "shared_drive" || !emails.length) { return; }
@@ -229,10 +272,6 @@ async function leaveDriveDocs(db: HomeDBManager, m: EntityManager, kind: string,
   }[] = await m.query(`SELECT workspace_id, owner_email, owner_instance, of_organization FROM twake_drives
       WHERE sharing_id = $1 AND state = 'live' AND workspace_id IS NOT NULL`, [id]);
   if (!drive.length) { return; }
-  // Read back: a removal delivered late leaves a member who came back since
-  const gone: { email: string }[] = await m.query(`SELECT email FROM twake_source_members
-    WHERE source_kind = $1 AND source_id = $2 AND removed AND email = ANY($3)`, [kind, id, emails]);
-  if (!gone.length) { return; }
   let ownerEmail = drive[0].of_organization ? null : drive[0].owner_email;
   // The end of a drive empties its list, its owner included: in a team site, the list is acted on once she is known.
   // The drive of an organization has none
@@ -240,7 +279,7 @@ async function leaveDriveDocs(db: HomeDBManager, m: EntityManager, kind: string,
     ownerEmail = endedOwner ?? await driveOwnerEmail(db, drive[0]);
     if (!ownerEmail && (await siteOwnerOf(db, drive[0].workspace_id))?.owner_id === null) { return; }
   }
-  await removeDocAccesses(db, m, drive[0].workspace_id, ownerEmail, gone.map((g) => g.email));
+  await removeDocAccesses(db, m, drive[0].workspace_id, ownerEmail, emails);
 }
 
 /**
@@ -277,7 +316,108 @@ async function keepOwnerDocs(db: HomeDBManager, m: EntityManager, id: string, em
 const isOrganizationDrive = async (m: EntityManager, id: string): Promise<boolean> => Boolean((await m.query(
   `SELECT of_organization FROM twake_drives WHERE sharing_id = $1`, [id]))[0]?.of_organization);
 
+/** Ties the teams again after a person is known on an instance that a source names */
+export async function syncInstance(db: HomeDBManager, instance: string) {
+  await inTransaction(db, async (m) => {
+    const sources: { source_kind: string, source_id: string }[] = await m.query(
+      `SELECT s.source_kind, s.source_id FROM twake_sources s WHERE s.source_kind = 'shared_drive' AND EXISTS
+        (SELECT 1 FROM twake_source_members x WHERE x.source_kind = s.source_kind AND x.source_id = s.source_id
+          AND x.workplace_fqdn = $1 AND NOT x.removed) ORDER BY s.source_id FOR UPDATE`, [bareInstance(instance)]);
+    for (const s of sources) { await syncTeams(db, m, s.source_kind, s.source_id); }
+  });
+}
+
+/**
+ * The rows that stand for the member an item names. A member of a shared drive is recognised by her instance first,
+ * then by her e-mail, which never joins two instances: it may have been given to another person since. A group names
+ * its members by e-mail.
+ */
+function memberRows(kind: string, rows: MemberRow[], item: { email: string, workplace_fqdn: string }): MemberRow[] {
+  const byEmail = rows.filter((r) => item.email && r.email === item.email);
+  if (kind !== "shared_drive") { return byEmail; }
+  const onInstance = rows.filter((r) => item.workplace_fqdn && r.workplace_fqdn === item.workplace_fqdn);
+  const exact = onInstance.filter((r) => r.email === item.email);
+  if (exact.length) { return exact; }
+  if (onInstance.length) {
+    const live = onInstance.filter((r) => !r.removed);
+    return live.length ? live : onInstance;
+  }
+  const without = byEmail.filter((r) => !r.workplace_fqdn);
+  return item.workplace_fqdn || without.length ? without : byEmail;
+}
+
+/** Writes one member of a source, unless a newer change already decided about her; returns the rows that stand for her */
+async function writeMember(m: EntityManager, source: Source, rows: MemberRow[], x: Member, at: Date,
+  removed: boolean): Promise<MemberRow[]> {
+  const item = identityOf(x);
+  let found = memberRows(source.kind, rows, item);
+  if (removed && source.kind === "shared_drive") {
+    // Stack tells the removal of each revoked e-mail: the row left under another e-mail of the instance stays. An old
+    // row of that e-mail without an instance goes too
+    found = [...new Set([...found, ...rows.filter((r) => item.email && r.email === item.email && !r.workplace_fqdn)])];
+  } else if (found.length > 1) {
+    found = [found.reduce((a, b) => (a.at.getTime() >= b.at.getTime() ? a : b))];
+  }
+  if (!found.length) {
+    const row = { ...item, read_only: Boolean(x.read_only), removed, at };
+    await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, workplace_fqdn, read_only, removed, at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (source_kind, source_id, email, workplace_fqdn) DO UPDATE SET read_only = EXCLUDED.read_only,
+        removed = EXCLUDED.removed, at = EXCLUDED.at WHERE twake_source_members.at <= EXCLUDED.at`,
+    [source.kind, source.id, row.email, row.workplace_fqdn, row.read_only, removed, at]);
+    return [row];
+  }
+  for (const row of found) {
+    if (row.at.getTime() > at.getTime()) { continue; }
+    const before = [row.email, row.workplace_fqdn];
+    const email = found.length === 1 && item.email ? item.email : row.email;
+    const fqdn = item.workplace_fqdn || row.workplace_fqdn;
+    const taken = rows.some((r) => r !== row && r.email === email && r.workplace_fqdn === fqdn);
+    Object.assign(row, taken ? {} : { email, workplace_fqdn: fqdn },
+      { read_only: removed ? row.read_only : Boolean(x.read_only), removed, at });
+    await m.query(`UPDATE twake_source_members SET email = $5, workplace_fqdn = $6, read_only = $7, removed = $8, at = $9
+      WHERE source_kind = $1 AND source_id = $2 AND email = $3 AND workplace_fqdn = $4`,
+    [source.kind, source.id, ...before, row.email, row.workplace_fqdn, row.read_only, removed, at]);
+  }
+  return found;
+}
+
+/** The items of a full list, once each, those a row names exactly first: none takes the row of another */
+function exactFirst(rows: MemberRow[], members: Member[]): Member[] {
+  const key = (x: { email: string, workplace_fqdn: string }) => `${x.email}\n${x.workplace_fqdn}`;
+  const unique = new Map(members.map((x) => [key(identityOf(x)), x]));
+  const known = new Set(rows.map(key));
+  return [...unique].sort(([a], [b]) => Number(!known.has(a)) - Number(!known.has(b))).map(([, x]) => x);
+}
+
+const rowsOf = async (m: EntityManager, source: Source): Promise<MemberRow[]> => (await m.query(
+  `SELECT email, workplace_fqdn, read_only, removed, at FROM twake_source_members
+    WHERE source_kind = $1 AND source_id = $2`, [source.kind, source.id]))
+  .map((r: any) => ({ ...r, at: new Date(r.at) }));
+
 export interface Change { emails: string[], removed: string[] }
+
+/**
+ * The e-mails of Grist of the people a change wrote and removed. A person one of the live rows still stands for is not
+ * reported removed, whichever row of theirs went.
+ */
+async function reportOf(m: EntityManager, kind: string, written: MemberRow[], gone: MemberRow[],
+  live: MemberRow[]): Promise<Change> {
+  const known = new Map<MemberRow, string>();
+  const emailsOf = async (rows: MemberRow[]) => {
+    for (const row of rows) {
+      if (!known.has(row)) {
+        const user = await userOfRow(m, kind, row);
+        known.set(row, user === "elsewhere" ? "" : user?.email ?? row.email);
+      }
+    }
+    return [...new Set(rows.map((row) => known.get(row)!).filter(Boolean))];
+  };
+  const emails = await emailsOf(written);
+  const removed = await emailsOf(gone);
+  const stays = new Set(removed.length ? await emailsOf(live) : []);
+  return { emails, removed: removed.filter((e) => !stays.has(e)) };
+}
 
 /**
  * The complete list of the members of a source, read at `asOf`: null when a
@@ -292,37 +432,50 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
     `SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2 FOR UPDATE`, [kind, id]);
   const last = source[0]?.members_as_of;
   if (last && asOf.getTime() < new Date(last).getTime()) { return null; }
-  const listed = new Set(members.map((x) => x.email.toLowerCase()));
-  for (const x of members) {
-    await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, read_only, removed, at)
-      VALUES ($1, $2, $3, $4, false, $5)
-      ON CONFLICT (source_kind, source_id, email) DO UPDATE SET read_only = EXCLUDED.read_only, removed = false,
-        at = EXCLUDED.at WHERE twake_source_members.at <= EXCLUDED.at`,
-    [kind, id, x.email.toLowerCase(), Boolean(x.read_only), asOf]);
+  const rows = await rowsOf(m, { kind, id });
+  const listed = new Set<MemberRow>();
+  // A list read before the removal of an instance must not give it back under an e-mail that removal left without a
+  // row of its own. A row left under another e-mail keeps the instance
+  const present = new Set(rows.filter((r) => !r.removed).map((r) => r.workplace_fqdn));
+  const removedSince = new Set(kind === "shared_drive"
+    ? rows.filter((r) => r.removed && r.at.getTime() > asOf.getTime()).map((r) => r.workplace_fqdn)
+      .filter((fqdn) => fqdn && !present.has(fqdn))
+    : []);
+  for (const x of exactFirst(rows, members.filter((x) => !removedSince.has(identityOf(x).workplace_fqdn)))) {
+    const others = rows.filter((r) => !listed.has(r));
+    for (const row of await writeMember(m, { kind, id }, others, x, asOf, false)) {
+      if (!rows.includes(row)) { rows.push(row); }
+      listed.add(row);
+    }
   }
-  const ending = kind === "shared_drive" && !listed.size && owner && !(await isOrganizationDrive(m, id)) ?
-    owner.email.toLowerCase() : undefined;
-  if (ending) {
+  const ends = kind === "shared_drive" && !listed.size && owner && !(await isOrganizationDrive(m, id));
+  const ending = ends ? memberRows(kind, rows, identityOf(owner!)) : [];
+  if (ends && !ending.length) {
     // An owner no list named leaves by this one all the same, so that a later one finds her gone
-    await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, read_only, removed, at)
-      VALUES ($1, $2, $3, false, false, $4) ON CONFLICT DO NOTHING`, [kind, id, ending, new Date(0)]);
+    const row = { ...identityOf(owner!), read_only: false, removed: false, at: new Date(0) };
+    await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, workplace_fqdn, read_only, removed, at)
+      VALUES ($1, $2, $3, $4, false, false, $5) ON CONFLICT DO NOTHING`, [kind, id, row.email, row.workplace_fqdn, row.at]);
+    rows.push(row);
+    ending.push(row);
   }
-  const result = await m.query(`UPDATE twake_source_members SET removed = true, at = $3
-    WHERE source_kind = $1 AND source_id = $2 AND NOT removed AND at < $3 AND NOT (email = ANY($4)) RETURNING email`,
-  [kind, id, asOf, [...listed]]);
-  // Whatever a removal does once takes these: a list delivered again removes nobody
-  const newlyGone: { email: string }[] = Array.isArray(result[0]) ? result[0] : result;
-  // Read back, so that a list delivered again names the members it removed
-  const gone: { email: string }[] = await m.query(
-    `SELECT email FROM twake_source_members WHERE source_kind = $1 AND source_id = $2 AND removed AND at = $3`,
-    [kind, id, asOf]);
+  const gone = rows.filter((r) => !listed.has(r) && !r.removed && r.at.getTime() < asOf.getTime());
+  for (const row of gone) {
+    await m.query(`UPDATE twake_source_members SET removed = true, at = $5
+      WHERE source_kind = $1 AND source_id = $2 AND email = $3 AND workplace_fqdn = $4`,
+    [kind, id, row.email, row.workplace_fqdn, asOf]);
+  }
+  // Removed by this same list before, so that a list delivered again names the members it removed
+  const again = rows.filter((r) => r.removed && r.at.getTime() === asOf.getTime());
   await m.query(`UPDATE twake_sources SET members_as_of = $3 WHERE source_kind = $1 AND source_id = $2`, [kind, id, asOf]);
   await syncTeams(db, m, kind, id);
+  const report = await reportOf(m, kind, [...listed], [...gone, ...again], [...listed]);
+  // Whatever a removal does once takes these: a list delivered again removes nobody
+  const newlyGone = (await reportOf(m, kind, [], gone, [...listed])).removed;
   // Once: by the list that takes her off, so that a later one gives back nothing she lost since
-  const endedOwner = newlyGone.map(g => g.email).find(email => email === ending);
-  await leaveDriveDocs(db, m, kind, id, newlyGone.map((g) => g.email), !listed.size, endedOwner);
+  const [endedOwner] = (await reportOf(m, kind, [], gone.filter((r) => ending.includes(r)), [])).removed;
+  await leaveDriveDocs(db, m, kind, id, newlyGone, !listed.size, endedOwner);
   if (endedOwner) { await keepOwnerDocs(db, m, id, endedOwner); }
-  return { emails: [...listed], removed: gone.map((g) => g.email), newlyGone: newlyGone.map((g) => g.email) };
+  return { ...report, newlyGone };
 }
 
 /** Members added to or removed from a source at `at`: a member whose row is newer is left as she is. */
@@ -332,20 +485,40 @@ export async function changeMembers(db: HomeDBManager, m: EntityManager, kind: s
   const source = await m.query(`SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2
     FOR UPDATE`, [kind, id]);
   const last = source[0]?.members_as_of;
-  const write = async (x: Member, removed: boolean) => {
-    if (last && at.getTime() < new Date(last).getTime()) { return; }
-    await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, read_only, removed, at)
-      VALUES ($1, $2, $3, $4, $5, $6)
-      ON CONFLICT (source_kind, source_id, email) DO UPDATE SET read_only = EXCLUDED.read_only,
-        removed = EXCLUDED.removed, at = EXCLUDED.at WHERE twake_source_members.at <= EXCLUDED.at`,
-    [kind, id, x.email.toLowerCase(), Boolean(x.read_only), removed, at]);
+  const rows = await rowsOf(m, { kind, id });
+  const write = async (x: Member, removed: boolean): Promise<MemberRow[]> => {
+    if (last && at.getTime() < new Date(last).getTime()) {
+      return [{ ...identityOf(x), read_only: Boolean(x.read_only), removed, at }];
+    }
+    const written = await writeMember(m, { kind, id }, rows, x, at, removed);
+    rows.push(...written.filter((r) => !rows.includes(r)));
+    return written;
   };
-  for (const x of change.add) { await write(x, false); }
-  for (const x of change.remove) { await write(x, true); }
+  const added: MemberRow[] = [];
+  const removed: MemberRow[] = [];
+  for (const x of change.add) {
+    const written = await write(x, false);
+    added.push(...written);
+    if (kind !== "shared_drive" || (last && at.getTime() <= new Date(last).getTime())) { continue; }
+    // Stack keeps one row per e-mail of a drive: when it tells an e-mail on another instance, it tells no removal for
+    // the former one
+    const former = rows.filter((r) => !written.includes(r) && !r.removed && r.at.getTime() < at.getTime()
+      && r.email && written.some((w) => w.email === r.email));
+    for (const row of former) {
+      await m.query(`UPDATE twake_source_members SET removed = true, at = $5
+        WHERE source_kind = $1 AND source_id = $2 AND email = $3 AND workplace_fqdn = $4`,
+      [kind, id, row.email, row.workplace_fqdn, at]);
+      Object.assign(row, { removed: true, at });
+    }
+    removed.push(...former);
+  }
+  for (const x of change.remove) { removed.push(...await write(x, true)); }
   await syncTeams(db, m, kind, id);
-  const removed = change.remove.map((x) => x.email.toLowerCase());
-  await leaveDriveDocs(db, m, kind, id, removed);
-  return { emails: change.add.map((x) => x.email.toLowerCase()), removed };
+  const live = rows.filter((r) => !r.removed);
+  // The rows it names that are off once it is applied: a removal older than what is known of them leaves them on
+  const left = removed.filter((r) => rows.includes(r) && r.removed);
+  await leaveDriveDocs(db, m, kind, id, (await reportOf(m, kind, [], left, live)).removed);
+  return reportOf(m, kind, added, removed, live);
 }
 
 /** The members of a source, as a grant keeps those it was last reported with */
@@ -428,11 +601,13 @@ export async function grantsWithMembers(db: HomeDBManager, docId: string) {
   }));
 }
 
-/** The members a route takes: an e-mail each, the rest optional */
+/** The members a route takes: an e-mail or an instance each, the rest optional */
 export function membersParam(value: unknown): Member[] {
   if (!Array.isArray(value)) { throw new ApiError("members: a list", 400); }
-  return value.filter((x) => typeof x?.email === "string" && x.email).map((x) => ({
-    email: x.email, sub: x.sub ?? null, workplace_fqdn: x.workplace_fqdn ?? null, read_only: Boolean(x.read_only),
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  return value.filter((x) => text(x?.email) || text(x?.workplace_fqdn)).map((x) => ({
+    email: text(x.email), sub: x.sub ?? null, workplace_fqdn: text(x.workplace_fqdn) || null,
+    read_only: Boolean(x.read_only),
   }));
 }
 

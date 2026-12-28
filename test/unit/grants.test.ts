@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 // The imports of Grist the module makes: nothing of them runs here
 const stub = "data:text/javascript,export const ApiError = 0, HomeDBManager = 0, EntityManager = 0, Person = 0, peopleByIds = 0,"
-  + " ownerIdOf = 0, accessRemoval = 0, installationAccount = 0, authorIdOf = 0;";
+  + " ownerIdOf = 0, accessRemoval = 0, installationAccount = 0, authorIdOf = 0, bareInstance = 0, inTransaction = 0;";
 registerHooks({
   resolve: (specifier, context, next) => specifier.startsWith("app/") || specifier === "typeorm" ?
     { url: stub, shortCircuit: true } : next(specifier, context),
@@ -13,20 +13,23 @@ const { writeMembers } = await import("../../ext/app/server/lib/twake/grants.ts"
 
 /** The rows of the members of one source, behind the queries of a write */
 function source() {
-  const rows = new Map<string, { removed: boolean, at: Date }>();
+  type Row = { email: string, workplace_fqdn: string, read_only: boolean, removed: boolean, at: Date };
+  const rows = new Map<string, Row>();
+  const put = (email: string, workplace_fqdn: string, read_only: boolean, removed: boolean, at: Date) =>
+    rows.set(`${email}\n${workplace_fqdn}`, { email, workplace_fqdn, read_only, removed, at });
   let asOf: Date | null = null;
   const query = async (sql: string, p: any[]) => {
     if (sql.startsWith("SELECT team_write")) { return [{ team_write: 1, team_read: 2 }]; }
     if (sql.startsWith("SELECT members_as_of")) { return [{ members_as_of: asOf }]; }
-    if (sql.startsWith("INSERT INTO twake_source_members")) { rows.set(p[2], { removed: false, at: p[4] }); }
-    if (sql.startsWith("UPDATE twake_source_members SET removed")) {
-      const gone = [...rows].filter(([email, r]) => !r.removed && r.at < p[2] && !p[3].includes(email));
-      for (const [, r] of gone) { Object.assign(r, { removed: true, at: p[2] }); }
-      // As TypeORM gives an UPDATE on Postgres
-      return [gone.map(([email]) => ({ email })), gone.length];
+    if (sql.startsWith("SELECT email, workplace_fqdn")) { return [...rows.values()].map((r) => ({ ...r })); }
+    if (sql.startsWith("SELECT * FROM twake_source_members")) { return [...rows.values()].filter((r) => !r.removed); }
+    if (sql.startsWith("INSERT INTO twake_source_members")) { put(p[2], p[3], p[4], p[5], p[6]); }
+    if (sql.startsWith("UPDATE twake_source_members SET email")) {
+      rows.delete(`${p[2]}\n${p[3]}`);
+      put(p[4], p[5], p[6], p[7], p[8]);
     }
-    if (sql.startsWith("SELECT email FROM")) {
-      return [...rows].filter(([, r]) => r.removed && r.at.getTime() === p[2].getTime()).map(([email]) => ({ email }));
+    if (sql.startsWith("UPDATE twake_source_members SET removed")) {
+      Object.assign(rows.get(`${p[2]}\n${p[3]}`)!, { removed: true, at: p[4] });
     }
     if (sql.startsWith("UPDATE twake_sources")) { asOf = p[2]; }
     return [];

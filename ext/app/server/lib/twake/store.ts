@@ -48,6 +48,16 @@ const TABLES = [
     at timestamptz NOT NULL,
     PRIMARY KEY (source_kind, source_id, email)
   )`,
+  // A member of a shared drive is named by her instance first: its e-mail is empty when she was invited by her
+  // instance alone, and the instance is empty in the rows written before
+  "ALTER TABLE twake_source_members ADD COLUMN IF NOT EXISTS workplace_fqdn varchar NOT NULL DEFAULT ''",
+  `DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.key_column_usage WHERE table_schema = current_schema()
+      AND constraint_name = 'twake_source_members_pkey' AND column_name = 'workplace_fqdn') THEN
+      ALTER TABLE twake_source_members DROP CONSTRAINT twake_source_members_pkey,
+        ADD CONSTRAINT twake_source_members_pkey PRIMARY KEY (source_kind, source_id, email, workplace_fqdn);
+    END IF;
+  END $$`,
   // The copy a pointer copied in Drive stands for, made once per key (instance:fileId of the copied file)
   `CREATE TABLE IF NOT EXISTS twake_copies (
     copy_key varchar PRIMARY KEY,
