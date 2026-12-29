@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { ADMIN, Browser, GRIST, INSTANCE } from "./helpers.ts";
 import { listen } from "./rabbit.ts";
@@ -45,6 +48,31 @@ const cutAndShared = async (id: number) => {
   assert.equal((await api(alice, "PATCH", `/api/docs/${doc}/access`, { delta })).status, 200);
   return doc;
 };
+
+/** "Create > Grist" from a folder of a drive of alice, with the creation proof its event carries */
+const fromDrive = async (who: Browser, dirId: string, driveId: string, uid = "alice") => {
+  const { id } = await who.request(`${GRIST}/twake/api/documents`, {
+    method: "POST", headers: asGrist, body: JSON.stringify({ instance: INSTANCE(uid), dir_id: dirId, drive_id: driveId }),
+  }).then((r) => r.json() as Promise<{ id: string }>);
+  const created = (await events.events((e) => e.data?.id === id)).find((e) => e.data?.id === id);
+  return { id, proof: created!.data.placement.proof as string };
+};
+/** The pointer of a creation landed: in the drive `sharingId`, or outside any drive */
+const landed = (doc: { id: string, proof: string }, sharingId?: string) =>
+  admin("POST", `/documents/${doc.id}/grants/`, {
+    creation_proof: doc.proof, as_of: at(2),
+    ...(sharingId && { source_kind: "shared_drive", source_id: sharingId, name: "Drive", owner_instance: INSTANCE("alice") }),
+  });
+/** A document as a person finds it, in the team site or the merged one; null when she does not reach it */
+const docOf = async (who: Browser, id: string) => {
+  for (const org of [domain, "docs"]) {
+    const res = await who.request(`${GRIST}/o/${org}/api/docs/${id}`, { headers: asGrist });
+    if (res.status === 200) { return res.json() as Promise<any>; }
+  }
+  return null;
+};
+const membersOfDrive = (sharingId: string, s: number, list: string[]) => admin("PUT", "/grants/members/",
+  { source_kind: "shared_drive", source_id: sharingId, as_of: at(s), members: list.map((email) => ({ email })) });
 
 before(async () => {
   events = await listen(`drives-${run}`);
@@ -378,4 +406,109 @@ test("a removal from another instance does not stop the drive of its owner", asy
   const made = await drive(other, 1);
   assert.equal(made.status, 201, JSON.stringify(made.body));
   assert.equal(made.body.state, "live");
+});
+
+test("a document already in the workspace of its drive is not taken back there once moved in Grist", async () => {
+  const there = `there-${run}`;
+  const id = (await drive(there, 1)).body.workspace_id;
+  await membersOfDrive(there, 1, [ALICE]);
+  const doc = await fromDrive(alice, `${there}-root`, there);
+  assert.equal((await landed(doc, there)).status, 201);
+  const home = await alice.request(`${GRIST}/o/docs/api/orgs/current/workspaces`, { headers: asGrist })
+    .then(async (r) => (await r.json() as any[]).find((w) => w.name === "Home").id);
+  assert.equal((await api(alice, "PATCH", `/api/docs/${doc.id}/move`, { workspace: home })).status, 200);
+  await drive(there, 2);
+  assert.equal((await docOf(alice, doc.id))?.workspace.id, home);
+});
+
+test("documents created from a drive before it has its workspace enter it when it is born, their address kept", async () => {
+  const early = `early-${run}`;
+  await membersOfDrive(early, 1, [ALICE, BOB]);
+  const doc = await fromDrive(alice, `${early}-root`, early);
+  assert.equal((await landed(doc, early)).status, 201);
+  const id = (await drive(early, 1)).body.workspace_id;
+  for (const who of [alice, bob]) { assert.equal((await docOf(who, doc.id))?.workspace.id, id); }
+  const opened = await alice.go(`${GRIST}/twake/open/${doc.id}`);
+  assert.equal(opened.res.status, 200);
+  assert.ok(opened.url.pathname.startsWith(`/o/${domain}/`), opened.url.href);
+  // Played again: it stays
+  assert.equal((await drive(early, 1)).status, 200);
+  assert.equal((await docOf(alice, doc.id))?.workspace.id, id);
+});
+
+const PSQL = (process.env.GRIST_PSQL ??
+  "docker compose -f stack/compose.yml exec -T grist-postgres psql -U grist -d grist").split(" ");
+
+/** A session on the database of Grist, to hold a lock where a test needs the extension to wait */
+const database = () => {
+  const child = spawn(PSQL[0], [...PSQL.slice(1), "-qAt", "-v", "ON_ERROR_STOP=1"], { stdio: ["pipe", "pipe", "inherit"] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const run = async (query: string) => {
+    child.stdin.write(`${query};\n\\echo done\n`);
+    const rows: string[] = [];
+    for (;;) {
+      const { value, done } = await lines.next();
+      assert.ok(!done, `psql stopped on: ${query}`);
+      if (value === "done") { return rows; }
+      rows.push(value);
+    }
+  };
+  return { run, close: () => child.stdin.end() };
+};
+
+/** Runs `meanwhile` while what writes the row of a document waits for it */
+const holdingDocument = async (docId: string, blocked: () => Promise<unknown>,
+                               meanwhile: (run: (query: string) => Promise<string[]>) => Promise<unknown>) => {
+  const holder = database();
+  const watcher = database();
+  try {
+    await holder.run(`BEGIN; SELECT 1 FROM docs WHERE id = '${docId}' FOR UPDATE`);
+    const pending = blocked();
+    const waiting = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'";
+    for (let i = 0; i < 100 && (await watcher.run(waiting))[0] === "0"; i++) { await sleep(100); }
+    assert.notEqual((await watcher.run(waiting))[0], "0", "nothing waited for the document");
+    await meanwhile(watcher.run);
+    await holder.run("COMMIT");
+    return await pending;
+  } finally {
+    holder.close();
+    watcher.close();
+  }
+};
+
+/** Two documents created from a drive that has no workspace yet, waiting to enter it */
+const pendingDocs = async (name: string, who = alice, uid = "alice") => {
+  await membersOfDrive(name, 1, [ALICE, BOB]);
+  const docs = [];
+  for (let i = 0; i < 2; i++) {
+    const doc = await fromDrive(who, `${name}-root`, name, uid);
+    assert.equal((await landed(doc, name)).status, 201);
+    docs.push(doc.id);
+  }
+  return docs;
+};
+
+test("a revocation waits for the document entering the workspace, and takes it from its members", async () => {
+  const revoked = `revoked-${run}`;
+  const [first] = await pendingDocs(revoked, bob, "bob");
+  let removal: ReturnType<typeof remove> | undefined;
+  await holdingDocument(first, () => drive(revoked, 1), async () => {
+    removal = remove(revoked, 3, false, "alice", "revoked");
+    await Promise.race([removal, sleep(2000)]);
+  });
+  assert.equal((await removal!).status, 200);
+  // The teams of the drive go with the member events: what the sweep takes is the access of his own
+  const { owners } = (await admin("GET", `/documents/${first}/`)).body;
+  assert.ok(!owners.some((o: any) => o.email === BOB), JSON.stringify(owners));
+});
+
+test("a document enters the workspace by its creator, though another owner of it does not write to the drive", async () => {
+  const owned = `owned-${run}`;
+  const [first] = await pendingDocs(owned, bob, "bob");
+  const delta = { users: { [ALICE]: "owners" } };
+  assert.equal((await bob.request(`${GRIST}/o/docs/api/docs/${first}/access`,
+    { method: "PATCH", headers: asGrist, body: JSON.stringify({ delta }) })).status, 200);
+  await membersOfDrive(owned, 2, [BOB]);
+  const id = (await drive(owned, 1)).body.workspace_id;
+  assert.equal((await docOf(bob, first))?.workspace.id, id);
 });

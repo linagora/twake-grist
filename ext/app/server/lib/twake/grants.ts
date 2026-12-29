@@ -32,6 +32,8 @@ export interface GrantRow {
   owner_instance: string | null;
   name: string | null;
   role: string;
+  /** Set while the document is still to enter the workspace of the drive */
+  move_pending_at?: Date | null;
 }
 
 /** A grant as the side service reads it, in the shape of the grants of Docs */

@@ -5,9 +5,11 @@ import { GristServer } from "app/server/lib/GristServer";
 import log from "app/server/lib/log";
 import { DriveState, driveStep } from "app/server/lib/twake/driveSteps";
 import { bareInstance, Placement } from "app/server/lib/twake/events";
-import { actorOf, attachDriveTeams, driveOwnerEmail, removeDocAccesses, siteOwnerOf } from "app/server/lib/twake/grants";
+import {
+  actorOf, attachDriveTeams, driveOwnerEmail, grantsOf, relinkGrants, removeDocAccesses, siteOwnerOf,
+} from "app/server/lib/twake/grants";
 import { installationAccount, siteOf } from "app/server/lib/twake/sites";
-import { asOfParam, keepCreationProof, ownerIdOf } from "app/server/lib/twake/store";
+import { asOfParam, keepCreationProof, lockDocument } from "app/server/lib/twake/store";
 
 import { randomBytes } from "crypto";
 import * as express from "express";
@@ -138,6 +140,9 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     });
     if (!result) { return res.status(404).json({ reason: "no_site" }); }
     const { created, ...body } = result;
+    if (body.state === "live" && body.workspace_id) {
+      await adoptPendingDocs(db(), sharingId);
+    }
     res.status(created ? 201 : 200).json(body);
   }));
 
@@ -251,23 +256,56 @@ export async function driveWorkspaceOf(db: HomeDBManager, placement: Placement, 
 
 /**
  * A document created from a folder of a shared drive whose drive Grist could not tell at its creation goes to the
- * workspace of the drive, moved by its owner, who writes to the drive. A move Grist refuses (her membership not known
- * yet) leaves it where it is: the grant of the drive gives it to the members all the same.
+ * workspace of the drive, moved by its creator, who writes to the drive. A move Grist refuses (her membership not known
+ * yet) leaves it where it is: the grant of the drive gives it to the members all the same. The caller holds the lock of
+ * the document; the lock of the drive keeps a revocation from sweeping the workspace before the document is in it.
+ * shortcut: a creator who no longer writes to the drive leaves it pending, though another owner could move it.
  */
-export async function moveIntoDrive(db: HomeDBManager, docId: string, sharingId: string): Promise<boolean> {
-  const rows: { workspace_id: number, doc_ws: number }[] = await db.connection.query(
-    `SELECT d.workspace_id, x.workspace_id AS doc_ws FROM twake_drives d JOIN workspaces w ON w.id = d.workspace_id
-       JOIN docs x ON x.id = $2 WHERE d.sharing_id = $1 AND d.state = 'live' AND w.removed_at IS NULL`, [sharingId, docId]);
+export async function moveIntoDrive(
+  db: HomeDBManager, m: EntityManager, docId: string, sharingId: string,
+): Promise<boolean> {
+  await lockedDrive(m, sharingId);
+  const rows: { workspace_id: number, doc_ws: number, created_by: number }[] = await m.query(
+    `SELECT d.workspace_id, x.workspace_id AS doc_ws, x.created_by
+       FROM twake_drives d JOIN workspaces w ON w.id = d.workspace_id JOIN docs x ON x.id = $2
+      WHERE d.sharing_id = $1 AND d.state = 'live' AND w.removed_at IS NULL`, [sharingId, docId]);
   const row = rows[0];
   if (!row || row.workspace_id === row.doc_ws) { return false; }
-  const ownerId = await ownerIdOf(db, docId);
-  if (!ownerId) { return false; }
   try {
-    db.unwrapQueryResult(await db.moveDoc({ urlId: docId, userId: ownerId }, row.workspace_id));
+    db.unwrapQueryResult(await db.moveDoc({ urlId: docId, userId: row.created_by }, row.workspace_id));
     return true;
   } catch (err) {
     log.warn(`twake: ${docId} not moved to the workspace of drive ${sharingId}: ${(err as Error).message}`);
     return false;
+  }
+}
+
+/**
+ * The documents created from a drive before it had its workspace enter it. Each state of the drive takes a batch, the
+ * least recently tried first, so that one Grist refuses does not hold the others back. Their addresses stay: the open
+ * route of a pointer finds a document wherever it is.
+ * shortcut: 20 documents per state of a drive; a larger backlog waits for the next ones (the night pass sends one).
+ */
+async function adoptPendingDocs(db: HomeDBManager, sharingId: string) {
+  const pending: { doc_id: string }[] = await db.connection.query(
+    `SELECT doc_id FROM twake_grants WHERE source_kind = 'shared_drive' AND source_id = $1
+      AND move_pending_at IS NOT NULL ORDER BY move_pending_at LIMIT 20`, [sharingId]);
+  for (const { doc_id: docId } of pending) {
+    await db.connection.transaction(async (m) => {
+      await lockDocument(m, docId);
+      // Read again: a move out committed since the list was taken has removed the grant
+      const [grant] = await grantsOf(m, { docId, kind: "shared_drive", id: sharingId });
+      if (!grant?.move_pending_at) { return; }
+      await moveIntoDrive(db, m, docId, sharingId);
+      // Also when it was already there: a move whose transaction failed left the teams of its grants off
+      await relinkGrants(m, docId);
+      // Done once it is there, whoever moved it; else it goes to the end of the queue
+      await m.query(
+        `UPDATE twake_grants g SET move_pending_at = CASE WHEN EXISTS (SELECT 1 FROM docs x
+            JOIN twake_drives d ON d.workspace_id = x.workspace_id WHERE x.id = g.doc_id AND d.sharing_id = g.source_id)
+          THEN NULL ELSE now() END
+          WHERE g.doc_id = $1 AND g.source_kind = 'shared_drive' AND g.source_id = $2`, [docId, sharingId]);
+    });
   }
 }
 

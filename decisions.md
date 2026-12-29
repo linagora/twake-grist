@@ -146,3 +146,17 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO), 2026-12-26, for the drive no longer shared and for the member who leaves a drive still shared
 - Why: the documents of the workspace of a drive belong to the drive, whoever created them.
 - Scope: a share by e-mail on such a document is taken off too, whoever made it. A team site knows the owner of the drive by `owner_email`, else by the one person on the instance of the drive (an agent session, to be confirmed by Crash-- (CTO)); the end of a drive waits for one. The grants of the drive on a document are closed by the member events.
+
+## 2026-12-29, [Product] A document created from a drive enters its workspace when the workspace is born
+
+- Decision: a document created from a shared drive whose workspace does not exist yet is made in the personal site of its creator, and moved into the workspace at the next state of the drive Grist gets (`PUT /twake-service/drives/:sharing_id/`), 20 documents at a time. Its id does not change, so its pointer still opens it.
+- Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
+- Why: a drive older than `pointers.drive_events`, or whose `drive.created` was lost, gets its workspace after its first documents.
+- Scope: documents created from the drive only, not those moved into it, and not those created before this change.
+
+## 2026-12-29, [Architecture] A document enters or leaves a drive workspace under its lock
+
+- Decision: what moves a document into or out of the workspace of a drive holds the lock of the document and reads its grant again under it. Entering also holds the lock of the drive. The creator of the document moves it in, not another of its owners.
+- Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
+- Why: the workspace of a drive holds exactly the documents whose grant the drive gives. The creator writes to the drive, while another owner may be outside it, and Grist would refuse the move at every state of the drive.
+- Scope: the grant route, the catch-up of pending documents and the move gesture. A creator who no longer writes to the drive leaves the document pending.
