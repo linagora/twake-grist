@@ -171,22 +171,30 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   /**
    * The pointer a creation from Drive asked for was written: its proof is used
    * up. When the pointer landed in a shared drive, the grant of that drive is
-   * posed: its members get the document through the teams of the drive.
+   * posed: its members get the document through the teams of the drive. 409
+   * when the document was moved at `as_of` or after.
    */
   app.post("/twake/documents/:docId/grants/", ...admin, expressWrap(async (req, res) => {
     const docId = req.params.docId;
     if (!await ownerIdOf(db(), docId)) { return noDocument(res); }
+    const asOf = req.body?.as_of ? asOfParam(req.body.as_of) : null;
     const proof = req.body?.creation_proof;
-    if (typeof proof !== "string" || !await useCreationProof(db(), docId, proof)) {
-      return res.status(403).json({ reason: "no_proof" });
-    }
-    if (!req.body.source_id) { return res.json({ applied: true }); }
-    const role = req.body.role ?? "editor";
-    if (role !== "reader" && role !== "editor") { throw new ApiError("role is reader or editor", 400); }
-    const { grant, created } = await db().connection.transaction((m) => poseGrant(m, docId, {
-      source_kind: "shared_drive", source_id: String(req.body.source_id), organization_id: null, external_id: null,
-      owner_instance: req.body.owner_instance ?? null, name: req.body.name ?? null, role,
-    }));
+    // The move date, the proof and the grant are read and written under the same lock
+    const done = await db().connection.transaction(async (m) => {
+      if (asOf && !await isNotStale(m, docId, "moved_at", asOf, { newer: true })) { return 409; }
+      if (typeof proof !== "string" || !await useCreationProof(m, docId, proof)) { return 403; }
+      if (!req.body.source_id) { return 200; }
+      const role = req.body.role ?? "editor";
+      if (role !== "reader" && role !== "editor") { throw new ApiError("role is reader or editor", 400); }
+      return poseGrant(m, docId, {
+        source_kind: "shared_drive", source_id: String(req.body.source_id), organization_id: null, external_id: null,
+        owner_instance: req.body.owner_instance ?? null, name: req.body.name ?? null, role,
+      });
+    });
+    if (done === 409) { return res.status(409).json({ applied: false }); }
+    if (done === 403) { return res.status(403).json({ reason: "no_proof" }); }
+    if (done === 200) { return res.json({ applied: true }); }
+    const { grant, created } = done;
     if (created) { await publishGrant(EVENT_TYPES.grantCreated, grant); }
     res.status(created ? 201 : 200).json(grantOf(grant));
   }));

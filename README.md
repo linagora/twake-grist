@@ -21,7 +21,7 @@ The extension speaks the contract of the app `twake` of Docs, so that the side s
   - `POST /twake/entry-points/`: the documents of up to 200 people (`people`, `instances`, `within`);
   - `GET /twake/documents/:id/`: a document, its owners, its people (members of a grant marked `managed`) and its grants;
   - `POST /twake/documents/:id/gestures/apply/`: title, trash, restore and move between drives, dated (409 when older); a move by the owner only, or proven by a drive the document is in;
-  - `POST|DELETE /twake/documents/:id/grants/…`: a grant posed with the proof of a creation from Drive, or taken back;
+  - `POST|DELETE /twake/documents/:id/grants/…`: a grant posed with the proof of a creation from Drive (409 when the document was moved since), or taken back;
   - `/twake/grants/…`: the grants of a source, and its members, whole (`PUT`, 409 when older) or changed (`POST`);
   - `POST /twake/documents/:id/copies/`: a copy in the personal site of whoever copies, once per key; refused when she has no role of her own, or when the access rules of the document keep part of it from her (as the download of Grist).
 - Routes of the browser, under `/twake-ui/` (published):
