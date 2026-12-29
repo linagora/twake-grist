@@ -9,7 +9,7 @@ import {
   actorOf, attachDriveTeams, driveOwnerEmail, grantsOf, relinkGrants, removeDocAccesses, siteOwnerOf,
 } from "app/server/lib/twake/grants";
 import { installationAccount, siteOf } from "app/server/lib/twake/sites";
-import { asOfParam, keepCreationProof, lockDocument } from "app/server/lib/twake/store";
+import { asOfParam, documentHomeOf, keepCreationProof, lockDocument, ownerIdOf } from "app/server/lib/twake/store";
 
 import { randomBytes } from "crypto";
 import * as express from "express";
@@ -307,6 +307,32 @@ async function adoptPendingDocs(db: HomeDBManager, sharingId: string) {
           WHERE g.doc_id = $1 AND g.source_kind = 'shared_drive' AND g.source_id = $2`, [docId, sharingId]);
     });
   }
+}
+
+/**
+ * Takes a document out of the workspace of a drive it is not in: moved out of the drive, or its pointer landed
+ * elsewhere than the drive it was asked from. It goes to the personal site of its creator, moved by her. A move Grist
+ * refuses (she lost the document, or has no site) leaves it there, inheriting nothing from the workspace: it belongs
+ * to its direct owners, and Grist makes the one who cuts it one of them, the owner of the workspace when it had none.
+ */
+export async function leaveDriveWorkspace(
+  db: HomeDBManager, m: EntityManager, docId: string, left: (sharingId: string) => boolean,
+) {
+  const rows: { sharing_id: string, created_by: number }[] = await db.connection.query(
+    `SELECT d.sharing_id, x.created_by FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id
+      WHERE x.id = $1`, [docId]);
+  const row = rows[0];
+  if (!row || !left(row.sharing_id)) { return; }
+  try {
+    const home = await documentHomeOf(db, row.created_by);
+    db.unwrapQueryResult(await db.moveDoc({ urlId: docId, userId: row.created_by }, home));
+  } catch (err) {
+    log.warn(`twake: ${docId} left drive ${row.sharing_id} and stays in its workspace, cut from it: ${(err as Error).message}`);
+    const ownerId = await ownerIdOf(db, docId);
+    db.unwrapQueryResult(await db.updateDocPermissions({ urlId: docId, userId: ownerId! },
+      { maxInheritedRole: null }));
+  }
+  await relinkGrants(m, docId);
 }
 
 /** Where the pointer of a document made in the workspace of a drive goes: the root of the drive, with a creation proof */
