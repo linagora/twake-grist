@@ -181,3 +181,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
 - Why: a Grist document made in a shared drive is born in the workspace of the drive (Crash-- (CTO), 2026-12-25), a copy included.
 - Scope: the grant of a copy made in a shared drive.
+
+## 2026-12-29, [Architecture] A grant delivered again does not move its document again
+
+- Decision: the grant of a drive moves a document to the workspace of the drive when it is new, or when its move is still pending.
+- Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
+- Why: the key of a copy can deliver its grant again, after a person moved the document within Grist. A first delivery whose move Grist refused still has to finish it.
+- Scope: the grant route. A grant removed then posed again is new.

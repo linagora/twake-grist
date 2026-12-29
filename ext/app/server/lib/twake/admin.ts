@@ -4,7 +4,7 @@ import { QueryResult } from "app/gen-server/lib/homedb/Interfaces";
 import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import { copyDocument } from "app/server/lib/twake/copies";
-import { leaveDriveWorkspace, moveIntoDrive } from "app/server/lib/twake/drives";
+import { leaveDriveWorkspace, moveIntoDrive, settlePendingMove } from "app/server/lib/twake/drives";
 import { EVENT_TYPES, EventType, makeEvent } from "app/server/lib/twake/events";
 import {
   Change, changeMembers, grantById, grantEventOf, grantOf, GrantRow, grantsOf, grantsToReport, inDrive, keepReported,
@@ -191,22 +191,24 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       if (req.body.source_id && role !== "reader" && role !== "editor") {
         throw new ApiError("role is reader or editor", 400);
       }
+      // A grant replayed must not move a document moved in Grist since, unless its first move is still due
+      const [known] = req.body.source_id ?
+        await grantsOf(m, { docId, kind: "shared_drive", id: String(req.body.source_id) }) : [];
+      const due = !known || Boolean(known.move_pending_at);
       // The folder of a creation is only known where its pointer landed: in the drive it was made for, or it leaves
-      await leaveDriveWorkspace(db(), m, docId, (sharingId) => sharingId !== req.body.source_id);
+      if (due) { await leaveDriveWorkspace(db(), m, docId, (sharingId) => sharingId !== req.body.source_id); }
       if (!req.body.source_id) { return 200; }
       // Created or copied in the drive: the document goes to its workspace, where Grist rebuilds its groups
-      const moved = await moveIntoDrive(db(), m, docId, String(req.body.source_id));
-      await relinkGrants(m, docId);
+      if (due) {
+        await moveIntoDrive(db(), m, docId, String(req.body.source_id));
+        await relinkGrants(m, docId);
+      }
       const posed = await poseGrant(m, docId, {
         source_kind: "shared_drive", source_id: String(req.body.source_id), organization_id: null, external_id: null,
         owner_instance: req.body.owner_instance ?? null, name: req.body.name ?? null, role,
       });
       // The workspace may come after the document: the next state of the drive takes it in
-      if (!moved) {
-        await m.query(`UPDATE twake_grants g SET move_pending_at = now() WHERE g.id = $1 AND NOT EXISTS (
-          SELECT 1 FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id
-            WHERE x.id = g.doc_id AND d.sharing_id = g.source_id)`, [posed.grant.id]);
-      }
+      if (due) { await settlePendingMove(m, docId, String(req.body.source_id)); }
       return posed;
     });
     if (done === 409) { return res.status(409).json({ applied: false }); }
