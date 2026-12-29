@@ -332,16 +332,17 @@ export async function syncInstance(db: HomeDBManager, instance: string) {
  * then by her e-mail, which never joins two instances: it may have been given to another person since. A group names
  * its members by e-mail.
  */
-function memberRows(kind: string, rows: MemberRow[], item: { email: string, workplace_fqdn: string }): MemberRow[] {
+function memberRows(kind: string, rows: MemberRow[], item: { email: string, workplace_fqdn: string },
+  adding: boolean): MemberRow[] {
   const byEmail = rows.filter((r) => item.email && r.email === item.email);
   if (kind !== "shared_drive") { return byEmail; }
   const onInstance = rows.filter((r) => item.workplace_fqdn && r.workplace_fqdn === item.workplace_fqdn);
   const exact = onInstance.filter((r) => r.email === item.email);
   if (exact.length) { return exact; }
-  if (onInstance.length) {
-    const live = onInstance.filter((r) => !r.removed);
-    return live.length ? live : onInstance;
-  }
+  const live = onInstance.filter((r) => !r.removed);
+  // Stack keeps one row per e-mail: an addition under another one is a second row, so that the removal of either
+  // leaves the other
+  if (onInstance.length && !(adding && live.length)) { return live.length ? live : onInstance; }
   const without = byEmail.filter((r) => !r.workplace_fqdn);
   return item.workplace_fqdn || without.length ? without : byEmail;
 }
@@ -350,7 +351,7 @@ function memberRows(kind: string, rows: MemberRow[], item: { email: string, work
 async function writeMember(m: EntityManager, source: Source, rows: MemberRow[], x: Member, at: Date,
   removed: boolean): Promise<MemberRow[]> {
   const item = identityOf(x);
-  let found = memberRows(source.kind, rows, item);
+  let found = memberRows(source.kind, rows, item, !removed);
   if (removed && source.kind === "shared_drive") {
     // Stack tells the removal of each revoked e-mail: the row left under another e-mail of the instance stays. An old
     // row of that e-mail without an instance goes too
@@ -449,7 +450,7 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
     }
   }
   const ends = kind === "shared_drive" && !listed.size && owner && !(await isOrganizationDrive(m, id));
-  const ending = ends ? memberRows(kind, rows, identityOf(owner!)) : [];
+  const ending = ends ? memberRows(kind, rows, identityOf(owner!), false) : [];
   if (ends && !ending.length) {
     // An owner no list named leaves by this one all the same, so that a later one finds her gone
     const row = { ...identityOf(owner!), read_only: false, removed: false, at: new Date(0) };
