@@ -207,6 +207,45 @@ test("known limit: a removal received before its addition takes the row of the i
   await change([], [known], "2026-12-11T14:00:00Z");
 });
 
+test("a member invited back under another name is removed", async (t) => {
+  const id = (await createFromDrive(alice, "alice", "grants-back")).body!.id;
+  const placed = (e: any) => e.data?.id === id && e.data?.placement;
+  const proof = (await events.events(placed)).find(placed).data.placement.proof;
+  const source = { source_kind: "shared_drive", source_id: `${DRIVE}-back` };
+  assert.equal((await admin("POST", `/documents/${id}/grants/`, {
+    ...source, creation_proof: proof, name: "Équipe", owner_instance: ACME, role: "editor",
+    as_of: new Date().toISOString(),
+  })).status, 201);
+  const cases: [string, boolean[], (host: string) => string][] = [
+    ["by-address", [], (host) => host],
+    ["right-changed-before", [true], (host) => host],
+    ["address-with-a-slash", [true], (host) => `https://${host}/`],
+  ];
+  for (const [name, rightsBefore, address] of cases) {
+    await t.test(name, async () => {
+      const uid = `${name}-${DRIVE}`;
+      const bob = { sub: uid, email: `${uid}@grist-drive.test`, workplace_fqdn: INSTANCE(uid) };
+      assert.ok((await admin("POST", "/users/", bob)).status < 300);
+      const again = { workplace_fqdn: address(INSTANCE(uid)) };
+      let second = 0;
+      const tell = async (add: unknown[], remove: unknown[]) => assert.equal((await admin("POST", "/grants/members/",
+        { ...source, add, remove, at: `2026-12-12T10:00:0${second++}Z` })).status, 200);
+      const role = async () => (await admin("GET", `/documents/${id}/`)).body.accessors
+        .find((a: any) => a.sub === uid)?.role;
+
+      await tell([bob], []);
+      for (const read_only of rightsBefore) { await tell([{ ...bob, read_only }], []); }
+      await tell([], [bob]);
+      await tell([again], []);
+      assert.equal(await role(), "editor");
+      await tell([{ ...again, read_only: true }], []);
+      assert.equal(await role(), "reader");
+      await tell([], [again]);
+      assert.equal(await role(), undefined);
+    });
+  }
+});
+
 test("S3: the grant taken back, the members lose the document; the event names them", async () => {
   assert.equal((await admin("DELETE", `/documents/${docId}/grants/${grantId}/`)).status, 204);
   assert.equal(await reads(gina), 403);
