@@ -356,6 +356,10 @@ async function writeMember(m: EntityManager, source: Source, rows: MemberRow[], 
     // Stack tells the removal of each revoked e-mail: the row left under another e-mail of the instance stays. An old
     // row of that e-mail without an instance goes too
     found = [...new Set([...found, ...rows.filter((r) => item.email && r.email === item.email && !r.workplace_fqdn)])];
+  } else if (source.kind === "shared_drive"
+    && found.every((r) => r.removed && r.email !== item.email && r.at.getTime() <= at.getTime())) {
+    // Invited back under another name: a row of its own, that its removal finds
+    found = [];
   } else if (found.length > 1) {
     found = [found.reduce((a, b) => (a.at.getTime() >= b.at.getTime() ? a : b))];
   }
