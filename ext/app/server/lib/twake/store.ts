@@ -148,6 +148,13 @@ export async function useCreationProof(manager: EntityManager, docId: string, pr
   const rows = Array.isArray(result[0]) ? result[0] : result;
   return rows.length > 0;
 }
+
+/** True when the copy made with this key is this document: the key stays good for it. */
+export async function isCopyKeyOf(manager: EntityManager, docId: string, key: string): Promise<boolean> {
+  const rows = await manager.query(`SELECT 1 FROM twake_copies WHERE copy_key = $1 AND doc_id = $2`, [key, docId]);
+  return rows.length > 0;
+}
+
 /** Every person of Grist the Workplace knows: those with a sub. */
 export async function allPeople(db: HomeDBManager): Promise<Person[]> {
   const rows: { email: string, options: any }[] = await db.connection.query(
