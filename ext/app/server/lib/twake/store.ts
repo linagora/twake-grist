@@ -97,6 +97,12 @@ export async function keepDate(manager: EntityManager, docId: string, field: Ges
   await manager.query(`UPDATE twake_gestures SET ${field} = $2 WHERE doc_id = $1`, [docId, at]);
 }
 
+// The options of the user u, to query in SQL. Postgres reads no field of a json value holding an escape it cannot
+// turn into text: those read as U+FFFD. An escaped valid surrogate pair reads as U+FFFD too; JSON.stringify never
+// writes one
+const OPTIONS =
+  "regexp_replace(u.options::text, '\\\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2})', '\\\\ufffd', 'g')::jsonb";
+
 /** The ids, sub, instance and e-mail of people of Grist, by id. */
 export async function peopleByIds(db: HomeDBManager, ids: number[]) {
   if (!ids.length) { return new Map<number, Person>(); }
@@ -109,8 +115,8 @@ export async function peopleByIds(db: HomeDBManager, ids: number[]) {
 export async function userIdOf(db: HomeDBManager, key: string): Promise<number | null> {
   const rows: { id: number }[] = await db.connection.query(
     `SELECT u.id FROM users u JOIN logins l ON l.user_id = u.id
-      WHERE (u.options::jsonb -> 'ssoExtraInfo' ->> 'sub') = $1 OR l.email = lower($1)
-      ORDER BY ((u.options::jsonb -> 'ssoExtraInfo' ->> 'sub') = $1) DESC NULLS LAST LIMIT 1`, [key]);
+      WHERE (${OPTIONS} -> 'ssoExtraInfo' ->> 'sub') = $1 OR l.email = lower($1)
+      ORDER BY ((${OPTIONS} -> 'ssoExtraInfo' ->> 'sub') = $1) DESC NULLS LAST LIMIT 1`, [key]);
   return rows[0]?.id ?? null;
 }
 
@@ -122,7 +128,7 @@ export async function userIdOf(db: HomeDBManager, key: string): Promise<number |
 export async function authorIdOf(db: HomeDBManager, instance: string, email?: string): Promise<number | null> {
   const rows: { id: number }[] = await db.connection.query(
     `SELECT u.id FROM users u JOIN logins l ON l.user_id = u.id
-      WHERE lower(u.options::jsonb -> 'ssoExtraInfo' ->> 'workplaceFqdn') = lower($1)
+      WHERE lower(${OPTIONS} -> 'ssoExtraInfo' ->> 'workplaceFqdn') = lower($1)
         AND ($2::text IS NULL OR l.email = lower($2))`, [bareInstance(instance), email ?? null]);
   return rows.length === 1 ? rows[0].id : null;
 }
@@ -159,7 +165,7 @@ export async function isCopyKeyOf(manager: EntityManager, docId: string, key: st
 export async function allPeople(db: HomeDBManager): Promise<Person[]> {
   const rows: { email: string, options: any }[] = await db.connection.query(
     `SELECT l.email, u.options FROM users u JOIN logins l ON l.user_id = u.id
-      WHERE (u.options::jsonb -> 'ssoExtraInfo' ->> 'sub') IS NOT NULL ORDER BY u.id`);
+      WHERE (${OPTIONS} -> 'ssoExtraInfo' ->> 'sub') IS NOT NULL ORDER BY u.id`);
   return rows.map((r) => personOf(r.email, r.options));
 }
 
