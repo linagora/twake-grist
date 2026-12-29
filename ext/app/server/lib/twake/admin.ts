@@ -361,6 +361,11 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     }
     const done = await db().connection.transaction(async (m) => {
       if (!await isNotStale(m, docId, "moved_at", asOf)) { return null; }
+      // Out of the drive, out of its workspace, which the members of the drive reach: before the grant goes, so that a
+      // failure keeps the move to be tried again
+      if (left && left !== arrived?.source_id) {
+        await leaveDriveWorkspace(db(), m, docId, (sharingId) => sharingId === left);
+      }
       let posed: GrantRow | null = null;
       let taken: GrantRow | null = null;
       if (arrived) {

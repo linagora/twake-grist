@@ -527,3 +527,63 @@ test("a creation whose pointer lands outside the drive it was asked from does no
   assert.equal((await landed(real, forged)).status, 201);
   assert.equal((await docOf(bob, real.id))?.workspace.id, id);
 });
+
+const moveOut = (docId: string, left: string, author?: string) => admin("POST", `/documents/${docId}/gestures/apply/`, {
+  field: "move", as_of: at(20), left, ...(author && { author_instance: INSTANCE(author) }),
+});
+
+test("a document moved out of its drive leaves the workspace for the personal site of its creator", async () => {
+  const out = `out-${run}`;
+  const id = (await drive(out, 1)).body.workspace_id;
+  await membersOfDrive(out, 1, [ALICE, BOB]);
+  const doc = await fromDrive(alice, `${out}-root`, out);
+  assert.equal((await landed(doc, out)).status, 201);
+  assert.equal((await docOf(bob, doc.id))?.workspace.id, id);
+  assert.equal((await moveOut(doc.id, out, "alice")).status, 200);
+  const hers = await docOf(alice, doc.id);
+  assert.notEqual(hers?.workspace.id, id);
+  assert.ok(hers.workspace.org.owner, JSON.stringify(hers));
+  assert.equal(await docOf(bob, doc.id), null);
+  const opened = await alice.go(`${GRIST}/twake/open/${doc.id}`);
+  assert.equal(opened.res.status, 200);
+});
+
+test("a document whose creator lost it leaves the drive cut from the workspace, and is not lost", async () => {
+  const gone = `gone-${run}`;
+  const id = (await drive(gone, 1)).body.workspace_id;
+  await membersOfDrive(gone, 1, [ALICE, BOB]);
+  const doc = (await api(bob, "POST", `/api/workspaces/${id}/docs`, { name: `His ${run}` })).body;
+  const pointer = (await events.events((e) => e.data?.id === doc)).find((e) => e.data?.id === doc)!.data.placement;
+  assert.equal((await landed({ id: doc, proof: pointer.proof }, gone)).status, 201);
+  // bob leaves the drive: his own access to the document goes
+  await membersOfDrive(gone, 2, [ALICE]);
+  assert.equal((await moveOut(doc, gone)).status, 200);
+  for (const who of [alice, bob]) { assert.equal(await docOf(who, doc), null); }
+  // The account of the installation, which owns the site, now owns it
+  assert.equal((await admin("GET", `/documents/${doc}/`)).body.owners.length, 1);
+});
+
+test("a document taken out of a drive while the drive takes its documents in does not enter its workspace", async () => {
+  const racing = `racing-${run}`;
+  const [first, second] = await pendingDocs(racing);
+  const made = await holdingDocument(first, () => drive(racing, 1), async () => {
+    assert.equal((await moveOut(second, racing, "alice")).status, 200);
+  }) as Awaited<ReturnType<typeof drive>>;
+  assert.equal(made.status, 201);
+  assert.equal((await docOf(alice, first))?.workspace.id, made.body.workspace_id);
+  assert.notEqual((await docOf(alice, second))?.workspace.id, made.body.workspace_id);
+  assert.equal(await docOf(bob, second), null);
+});
+
+test("a move out keeps its grant until the document is out of the workspace, to be tried again after a failure", async () => {
+  const atomic = `atomic-${run}`;
+  await drive(atomic, 1);
+  await membersOfDrive(atomic, 1, [ALICE, BOB]);
+  const doc = await fromDrive(alice, `${atomic}-root`, atomic);
+  assert.equal((await landed(doc, atomic)).status, 201);
+  const moved = await holdingDocument(doc.id, () => moveOut(doc.id, atomic, "alice"), async (query) => {
+    assert.deepEqual(await query(`SELECT count(*) FROM twake_grants WHERE doc_id = '${doc.id}'`), ["1"]);
+  }) as Awaited<ReturnType<typeof moveOut>>;
+  assert.equal(moved.status, 200);
+  assert.equal(await docOf(bob, doc.id), null);
+});
