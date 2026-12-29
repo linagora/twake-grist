@@ -194,15 +194,15 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       // The folder of a creation is only known where its pointer landed: in the drive it was made for, or it leaves
       await leaveDriveWorkspace(db(), m, docId, (sharingId) => sharingId !== req.body.source_id);
       if (!req.body.source_id) { return 200; }
-      // Created from the drive: the document goes to its workspace, where Grist rebuilds its groups
-      const moved = typeof proof === "string" && await moveIntoDrive(db(), m, docId, String(req.body.source_id));
-      if (typeof proof === "string") { await relinkGrants(m, docId); }
+      // Created or copied in the drive: the document goes to its workspace, where Grist rebuilds its groups
+      const moved = await moveIntoDrive(db(), m, docId, String(req.body.source_id));
+      await relinkGrants(m, docId);
       const posed = await poseGrant(m, docId, {
         source_kind: "shared_drive", source_id: String(req.body.source_id), organization_id: null, external_id: null,
         owner_instance: req.body.owner_instance ?? null, name: req.body.name ?? null, role,
       });
       // The workspace may come after the document: the next state of the drive takes it in
-      if (typeof proof === "string" && !moved) {
+      if (!moved) {
         await m.query(`UPDATE twake_grants g SET move_pending_at = now() WHERE g.id = $1 AND NOT EXISTS (
           SELECT 1 FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id
             WHERE x.id = g.doc_id AND d.sharing_id = g.source_id)`, [posed.grant.id]);

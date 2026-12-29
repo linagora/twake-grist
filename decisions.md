@@ -174,3 +174,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
 - Why: the members of a drive reach the documents of its workspace, so a document that leaves the drive leaves the workspace too.
 - Scope: moves of the pointer. A document moved from a drive to another goes to the personal site of its creator, not to the workspace of the other drive.
+
+## 2026-12-29, [Product] A copy made in a shared drive is born in its workspace
+
+- Decision: superseding the personal site of 2026-12-24 for copies made in a shared drive, such a copy goes to the workspace of the drive, at the grant of its pointer. A copy made elsewhere goes to the personal site of whoever copies.
+- Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
+- Why: a Grist document made in a shared drive is born in the workspace of the drive (Crash-- (CTO), 2026-12-25), a copy included.
+- Scope: the grant of a copy made in a shared drive.
