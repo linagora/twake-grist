@@ -167,3 +167,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
 - Why: Grist does not know the folders of a drive, so the drive named by the creation URL is checked against the place where the stack wrote the pointer.
 - Scope: between the creation and the event of the pointer, the empty document is in the workspace. A creation whose pointer is never written stays there.
+
+## 2026-12-29, [Product] A document moved out of a drive leaves its workspace
+
+- Decision: a move of its pointer out of a shared drive takes the document out of the workspace of that drive, to the personal site of its creator. A move Grist refuses, because the creator lost the document or has no personal site, leaves it there, inheriting nothing from the workspace: it belongs to its direct owners, or, when it has none, to the owner of the workspace (the account of the installation in a team site, the owner of the drive in a personal site), and a warning is logged.
+- Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
+- Why: the members of a drive reach the documents of its workspace, so a document that leaves the drive leaves the workspace too.
+- Scope: moves of the pointer. A document moved from a drive to another goes to the personal site of its creator, not to the workspace of the other drive.
