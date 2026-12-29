@@ -188,3 +188,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
 - Why: the key of a copy can deliver its grant again, after a person moved the document within Grist. A first delivery whose move Grist refused still has to finish it.
 - Scope: the grant route. A grant removed then posed again is new.
+
+## 2026-12-29, [Product] Only its creator takes a document out of a drive
+
+- Decision: a move of its pointer out of a shared drive, to a Drive or to another drive, is refused to anyone but the creator of the document. The side service puts the pointer back.
+- Decided by: Crash-- (CTO), 2026-12-30
+- Why: Docs refuses this move to the owner of the drive and to its editors. An owner named explicitly on the document may move it in Docs and not here.
+- Scope: moves made by a person. In the drive of an organization nobody acts, as before.
