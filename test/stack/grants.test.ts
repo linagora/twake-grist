@@ -173,12 +173,13 @@ test("S5: a member leaves the drive and loses the document; a removal older than
   assert.equal(await entry("frank"), undefined);
 });
 
+const change = async (add: unknown[], remove: unknown[], at: string) => assert.equal((await admin("POST",
+  "/grants/members/", { source_kind: "shared_drive", source_id: DRIVE, add, remove, at })).status, 200);
+
 test("two e-mails of an instance told one by one: the removal of either keeps the person in the drive", async () => {
   // Stack tells `member.added` for each e-mail, then the removal of the revoked one alone
   const entries = [{ workplace_fqdn: INSTANCE("frank") },
     { email: "frank.other@grist-drive.test", workplace_fqdn: INSTANCE("frank") }];
-  const change = async (add: unknown[], remove: unknown[], at: string) => assert.equal((await admin("POST",
-    "/grants/members/", { source_kind: "shared_drive", source_id: DRIVE, add, remove, at })).status, 200);
   let hour = 14;
   for (const revoked of entries) {
     await change([entries[0]], [], `2026-12-10T${hour++}:00:00Z`);
@@ -188,6 +189,22 @@ test("two e-mails of an instance told one by one: the removal of either keeps th
     await change([], entries, `2026-12-10T${hour++}:00:00Z`);
     assert.equal(await reads(frank), 403);
   }
+});
+
+test("known limit: a removal received before its addition takes the row of the instance", async () => {
+  // The addition of the second e-mail is received after its removal: the access comes back with the next full list
+  const known = { email: "frank@grist-drive.test", workplace_fqdn: INSTANCE("frank") };
+  const late = { email: "frank.late@grist-drive.test", workplace_fqdn: INSTANCE("frank") };
+  await change([known], [], "2026-12-11T10:00:00Z");
+  await change([], [late], "2026-12-11T12:00:00Z");
+  await change([late], [], "2026-12-11T11:00:00Z");
+  assert.equal(await reads(frank), 403);
+  assert.equal((await admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: DRIVE, members: [...members(["gina", true]), known],
+    as_of: "2026-12-11T13:00:00Z",
+  })).status, 200);
+  assert.equal(await reads(frank), 200);
+  await change([], [known], "2026-12-11T14:00:00Z");
 });
 
 test("S3: the grant taken back, the members lose the document; the event names them", async () => {
