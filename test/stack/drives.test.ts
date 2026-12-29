@@ -616,3 +616,132 @@ test("an editor who did not create a document does not take it out of its drive"
   assert.equal((await moveOut(doc.id, edited, "bob")).status, 403);
   assert.equal((await docOf(bob, doc.id))?.workspace.id, id);
 });
+
+/** A copy of a document of the drive of `name`, and its grant, which the side service may deliver again */
+const copyOfDriveDocument = async (name: string) => {
+  const source = await fromDrive(alice, `${name}-root`, name);
+  assert.equal((await landed(source, name)).status, 201);
+  const key = `${INSTANCE("alice")}:${name}`;
+  const copy = (await admin("POST", `/documents/${source.id}/copies/`, { key, owner_instance: INSTANCE("alice") }))
+    .body.id as string;
+  const pose = () => admin("POST", `/documents/${copy}/grants/`, {
+    copy_key: key, as_of: at(2), source_kind: "shared_drive", source_id: name, name: "Drive",
+    owner_instance: INSTANCE("alice"),
+  });
+  return { copy, pose };
+};
+const homeOfAlice = () => alice.request(`${GRIST}/o/docs/api/orgs/current/workspaces`, { headers: asGrist })
+  .then(async (r) => (await r.json() as any[]).find((w) => w.name === "Home").id as number);
+
+test("a grant replayed does not bring back a document moved in Grist, a grant given again does", async () => {
+  const replayed = `replayed-${run}`;
+  const id = (await drive(replayed, 1)).body.workspace_id;
+  await membersOfDrive(replayed, 1, [ALICE, BOB]);
+  const { copy, pose } = await copyOfDriveDocument(replayed);
+  const first = await pose();
+  assert.equal(first.status, 201);
+  const home = await homeOfAlice();
+  assert.equal((await api(alice, "PATCH", `/api/docs/${copy}/move`, { workspace: home })).status, 200);
+  assert.equal((await pose()).status, 200);
+  // Nor does a later state of the drive, which takes in the moves still due
+  await drive(replayed, 2);
+  assert.equal((await docOf(alice, copy))?.workspace.id, home);
+  assert.equal((await admin("DELETE", `/documents/${copy}/grants/${first.body.id}/`)).status, 204);
+  assert.equal((await pose()).status, 201);
+  assert.equal((await docOf(alice, copy))?.workspace.id, id);
+});
+
+test("a grant replayed finishes the move its first delivery could not make", async () => {
+  const unfinished = `unfinished-${run}`;
+  const id = (await drive(unfinished, 1)).body.workspace_id;
+  await membersOfDrive(unfinished, 1, [ALICE, BOB]);
+  const { copy, pose } = await copyOfDriveDocument(unfinished);
+  // Grist refuses the move to whom does not write to the workspace
+  await membersOfDrive(unfinished, 2, [BOB]);
+  assert.equal((await pose()).status, 201);
+  assert.notEqual((await docOf(alice, copy))?.workspace.id, id);
+  await membersOfDrive(unfinished, 3, [ALICE, BOB]);
+  assert.equal((await pose()).status, 200);
+  assert.equal((await docOf(alice, copy))?.workspace.id, id);
+  // Finished, the move is not due any more
+  const home = await homeOfAlice();
+  assert.equal((await api(alice, "PATCH", `/api/docs/${copy}/move`, { workspace: home })).status, 200);
+  assert.equal((await pose()).status, 200);
+  await drive(unfinished, 4);
+  assert.equal((await docOf(alice, copy))?.workspace.id, home);
+});
+
+test("a grant tried again after it failed gives back the teams of the other grants of the document", async () => {
+  const other = `second-${run}`;
+  const failed = `failed-${run}`;
+  await drive(failed, 1);
+  await membersOfDrive(failed, 1, [ALICE]);
+  await drive(`source-${run}`, 1);
+  await membersOfDrive(`source-${run}`, 1, [ALICE]);
+  const { copy } = await copyOfDriveDocument(`source-${run}`);
+  await membersOfDrive(other, 1, [BOB]);
+  assert.equal((await admin("POST", `/documents/${copy}/gestures/apply/`, {
+    field: "move", as_of: at(1), arrived: { source_id: other }, author_instance: INSTANCE("alice"),
+  })).status, 200);
+  assert.ok(await docOf(bob, copy));
+  const give = () => admin("POST", `/documents/${copy}/grants/`, {
+    copy_key: `${INSTANCE("alice")}:source-${run}`, as_of: at(2), source_kind: "shared_drive", source_id: failed,
+    name: "Drive", owner_instance: INSTANCE("alice"),
+  });
+  const db = database();
+  try {
+    await db.run(`CREATE FUNCTION twake_test_refuse() RETURNS trigger LANGUAGE plpgsql
+      AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`);
+    await db.run(`CREATE TRIGGER twake_test_refuse BEFORE INSERT ON twake_grants FOR EACH ROW
+      WHEN (NEW.source_id = '${failed}') EXECUTE FUNCTION twake_test_refuse()`);
+    assert.notEqual((await give()).status, 201);
+  } finally {
+    await db.run("DROP TRIGGER IF EXISTS twake_test_refuse ON twake_grants; DROP FUNCTION IF EXISTS twake_test_refuse()");
+    db.close();
+  }
+  assert.equal((await give()).status, 201);
+  assert.ok(await docOf(bob, copy));
+});
+
+test("a grant replayed does not take a document out of the workspace of another drive", async () => {
+  const from = `from-${run}`;
+  await drive(from, 1);
+  const to = (await drive(`to-${run}`, 1)).body.workspace_id;
+  for (const name of [from, `to-${run}`]) { await membersOfDrive(name, 1, [ALICE, BOB]); }
+  const { copy, pose } = await copyOfDriveDocument(from);
+  assert.equal((await pose()).status, 201);
+  assert.equal((await api(alice, "PATCH", `/api/docs/${copy}/move`, { workspace: to })).status, 200);
+  assert.equal((await pose()).status, 200);
+  assert.equal((await docOf(alice, copy))?.workspace.id, to);
+});
+
+test("a grant refused for its role moves nothing", async () => {
+  const role = `role-${run}`;
+  const id = (await drive(role, 1)).body.workspace_id;
+  await membersOfDrive(role, 1, [ALICE, BOB]);
+  const { copy, pose } = await copyOfDriveDocument(role);
+  assert.equal((await pose()).status, 201);
+  assert.equal((await admin("POST", `/documents/${copy}/grants/`, {
+    copy_key: `${INSTANCE("alice")}:${role}`, as_of: at(2), source_kind: "shared_drive", source_id: `elsewhere-${run}`,
+    role: "owner", owner_instance: INSTANCE("alice"),
+  })).status, 400);
+  assert.equal((await docOf(alice, copy))?.workspace.id, id);
+});
+
+test("a request does not wait for ever for the document another one holds", async () => {
+  const doc = (await alice.request(`${GRIST}/o/docs/api/workspaces/${await homeOfAlice()}/docs`,
+    { method: "POST", headers: asGrist, body: JSON.stringify({ name: `Held ${run}` }) }).then((r) => r.json())) as string;
+  const holder = database();
+  try {
+    await holder.run(`INSERT INTO twake_gestures (doc_id) VALUES ('${doc}') ON CONFLICT DO NOTHING`);
+    await holder.run(`BEGIN; SELECT 1 FROM twake_gestures WHERE doc_id = '${doc}' FOR UPDATE`);
+    const res = await fetch(`${GRIST}/twake-service/documents/${doc}/gestures/apply/`, {
+      method: "POST", headers: { ...ADMIN, "content-type": "application/json" }, signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({ field: "title", title: "Held", as_of: at(30), author_instance: INSTANCE("alice") }),
+    });
+    assert.ok(res.status >= 400, `${res.status}`);
+  } finally {
+    await holder.run("ROLLBACK");
+    holder.close();
+  }
+});

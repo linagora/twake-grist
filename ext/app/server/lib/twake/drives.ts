@@ -299,14 +299,18 @@ async function adoptPendingDocs(db: HomeDBManager, sharingId: string) {
       await moveIntoDrive(db, m, docId, sharingId);
       // Also when it was already there: a move whose transaction failed left the teams of its grants off
       await relinkGrants(m, docId);
-      // Done once it is there, whoever moved it; else it goes to the end of the queue
-      await m.query(
-        `UPDATE twake_grants g SET move_pending_at = CASE WHEN EXISTS (SELECT 1 FROM docs x
-            JOIN twake_drives d ON d.workspace_id = x.workspace_id WHERE x.id = g.doc_id AND d.sharing_id = g.source_id)
-          THEN NULL ELSE now() END
-          WHERE g.doc_id = $1 AND g.source_kind = 'shared_drive' AND g.source_id = $2`, [docId, sharingId]);
+      await settlePendingMove(m, docId, sharingId);
     });
   }
+}
+
+/** The move to the workspace of a drive is done once the document is there, whoever moved it; else it stays due */
+export async function settlePendingMove(m: EntityManager, docId: string, sharingId: string) {
+  await m.query(
+    `UPDATE twake_grants g SET move_pending_at = CASE WHEN EXISTS (SELECT 1 FROM docs x
+        JOIN twake_drives d ON d.workspace_id = x.workspace_id WHERE x.id = g.doc_id AND d.sharing_id = g.source_id)
+      THEN NULL ELSE now() END
+      WHERE g.doc_id = $1 AND g.source_kind = 'shared_drive' AND g.source_id = $2`, [docId, sharingId]);
 }
 
 /**
