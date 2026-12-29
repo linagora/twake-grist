@@ -12,7 +12,8 @@ import {
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
 import {
-  allPeople, authorIdOf, GestureField, isNotStale, keepDate, peopleByIds, Person, useCreationProof, userIdOf,
+  allPeople, authorIdOf, GestureField, isCopyKeyOf, isNotStale, keepDate, peopleByIds, Person, useCreationProof,
+  userIdOf,
 } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
@@ -169,20 +170,23 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     { ...grantEventOf(g), ...(members ? { members } : {}) } as any, { id: randomUUID(), now: new Date() }));
 
   /**
-   * The pointer a creation from Drive asked for was written: its proof is used
-   * up. When the pointer landed in a shared drive, the grant of that drive is
-   * posed: its members get the document through the teams of the drive. 409
-   * when the document was moved at `as_of` or after.
+   * The pointer of a creation or of a copy made in Drive was written: with the
+   * proof of that creation, used up here, or the key of that copy. When the
+   * pointer landed in a shared drive, the grant of that drive is posed: its
+   * members get the document through the teams of the drive. 409 when the
+   * document was moved at `as_of` or after.
    */
   app.post("/twake/documents/:docId/grants/", ...admin, expressWrap(async (req, res) => {
     const docId = req.params.docId;
     if (!await ownerIdOf(db(), docId)) { return noDocument(res); }
     const asOf = req.body?.as_of ? asOfParam(req.body.as_of) : null;
-    const proof = req.body?.creation_proof;
+    const { creation_proof: proof, copy_key: key } = req.body ?? {};
     // The move date, the proof and the grant are read and written under the same lock
     const done = await db().connection.transaction(async (m) => {
       if (asOf && !await isNotStale(m, docId, "moved_at", asOf, { newer: true })) { return 409; }
-      if (typeof proof !== "string" || !await useCreationProof(m, docId, proof)) { return 403; }
+      const proven = typeof proof === "string" ? await useCreationProof(m, docId, proof) :
+        typeof key === "string" && await isCopyKeyOf(m, docId, key);
+      if (!proven) { return 403; }
       if (!req.body.source_id) { return 200; }
       const role = req.body.role ?? "editor";
       if (role !== "reader" && role !== "editor") { throw new ApiError("role is reader or editor", 400); }

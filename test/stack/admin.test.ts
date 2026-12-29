@@ -181,6 +181,29 @@ test("M5/M6: a copy made in Drive is a new document of whoever copied, made once
   assert.deepEqual((await admin("GET", `/documents/${byBob.body.id}/`)).body.owners.map((o: any) => o.sub), ["bob"]);
 });
 
+test("the key of a copy made in a shared drive gives the drive its grant on that copy, played again the same", async () => {
+  const run = Date.now().toString(36);
+  const key = `${INSTANCE("alice")}:file-drive-${run}`;
+  const copy = (await admin("POST", `/documents/${docId}/copies/`, { key, owner_instance: INSTANCE("alice") })).body.id;
+  const pose = (id: string, copyKey: string) => admin("POST", `/documents/${id}/grants/`, {
+    copy_key: copyKey, source_kind: "shared_drive", source_id: `copy-${run}`, name: "Copies",
+    owner_instance: INSTANCE("acme"), role: "editor", as_of: "2026-12-10T12:00:00Z",
+  });
+  assert.equal((await pose(copy, "nope")).status, 403);
+  assert.equal((await pose(docId, key)).status, 403, "the key of a copy says nothing of its source");
+  const first = await pose(copy, key);
+  assert.equal(first.status, 201);
+  assert.deepEqual(await pose(copy, key), { status: 200, body: first.body });
+  // A copy moved before its grant arrives: the grant, older than the move, is refused
+  const lateKey = `${key}-late`;
+  const late = (await admin("POST", `/documents/${docId}/copies/`, { key: lateKey, owner_instance: INSTANCE("alice") })).body.id;
+  const moved = await admin("POST", `/documents/${late}/gestures/apply/`, {
+    field: "move", as_of: "2026-12-10T13:00:00Z", author_instance: INSTANCE("alice"),
+  });
+  assert.equal(moved.status, 200);
+  assert.equal((await pose(late, lateKey)).status, 409);
+});
+
 test("a copy by someone a rule of the document keeps from reading all of it is refused, as Grist refuses her download", async () => {
   const guarded = (await createFromDrive(alice, "alice", "admin-acl")).body!.id;
   const asAlice = (path: string, method: string, body: unknown) => alice.request(`${GRIST}/o/docs/api/docs/${guarded}${path}`, {
