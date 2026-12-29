@@ -160,3 +160,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
 - Why: the workspace of a drive holds exactly the documents whose grant the drive gives. The creator writes to the drive, while another owner may be outside it, and Grist would refuse the move at every state of the drive.
 - Scope: the grant route, the catch-up of pending documents and the move gesture. A creator who no longer writes to the drive leaves the document pending.
+
+## 2026-12-29, [Architecture] A document stays in the workspace of a drive only when its pointer is in that drive
+
+- Decision: when the pointer of a creation from Drive is written outside the drive the creation named, the document leaves the workspace of that drive for the personal site of its creator. A move Grist refuses leaves it there, inheriting nothing from the workspace, and logs a warning.
+- Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO).
+- Why: Grist does not know the folders of a drive, so the drive named by the creation URL is checked against the place where the stack wrote the pointer.
+- Scope: between the creation and the event of the pointer, the empty document is in the workspace. A creation whose pointer is never written stays there.

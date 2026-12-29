@@ -512,3 +512,18 @@ test("a document enters the workspace by its creator, though another owner of it
   const id = (await drive(owned, 1)).body.workspace_id;
   assert.equal((await docOf(bob, first))?.workspace.id, id);
 });
+
+test("a creation whose pointer lands outside the drive it was asked from does not stay in its workspace", async () => {
+  const forged = `forged-${run}`;
+  const id = (await drive(forged, 1)).body.workspace_id;
+  await membersOfDrive(forged, 1, [ALICE, BOB]);
+  const doc = await fromDrive(alice, "a-folder-outside-the-drive", forged);
+  assert.equal((await docOf(alice, doc.id))?.workspace.id, id);
+  assert.equal((await landed(doc)).status, 200);
+  assert.notEqual((await docOf(alice, doc.id))?.workspace.id, id);
+  assert.equal(await docOf(bob, doc.id), null);
+  // Where it was asked from, it stays
+  const real = await fromDrive(alice, "a-subfolder", forged);
+  assert.equal((await landed(real, forged)).status, 201);
+  assert.equal((await docOf(bob, real.id))?.workspace.id, id);
+});

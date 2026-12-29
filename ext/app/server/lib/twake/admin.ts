@@ -4,7 +4,7 @@ import { QueryResult } from "app/gen-server/lib/homedb/Interfaces";
 import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import { copyDocument } from "app/server/lib/twake/copies";
-import { moveIntoDrive } from "app/server/lib/twake/drives";
+import { leaveDriveWorkspace, moveIntoDrive } from "app/server/lib/twake/drives";
 import { EVENT_TYPES, EventType, makeEvent } from "app/server/lib/twake/events";
 import {
   Change, changeMembers, grantById, grantEventOf, grantOf, GrantRow, grantsOf, grantsToReport, inDrive, keepReported,
@@ -186,9 +186,14 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       const proven = typeof proof === "string" ? await useCreationProof(m, docId, proof) :
         typeof key === "string" && await isCopyKeyOf(m, docId, key);
       if (!proven) { return 403; }
-      if (!req.body.source_id) { return 200; }
       const role = req.body.role ?? "editor";
-      if (role !== "reader" && role !== "editor") { throw new ApiError("role is reader or editor", 400); }
+      // Before anything moves: a move commits apart from this transaction
+      if (req.body.source_id && role !== "reader" && role !== "editor") {
+        throw new ApiError("role is reader or editor", 400);
+      }
+      // The folder of a creation is only known where its pointer landed: in the drive it was made for, or it leaves
+      await leaveDriveWorkspace(db(), m, docId, (sharingId) => sharingId !== req.body.source_id);
+      if (!req.body.source_id) { return 200; }
       // Created from the drive: the document goes to its workspace, where Grist rebuilds its groups
       const moved = typeof proof === "string" && await moveIntoDrive(db(), m, docId, String(req.body.source_id));
       if (typeof proof === "string") { await relinkGrants(m, docId); }
