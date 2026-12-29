@@ -5,7 +5,8 @@
  * - STACK_ENV: its file of secrets (TWAKE_ADMIN_TOKEN, USER_PASSWORD…);
  * - GRIST_URL and AUTH_URL: Grist and the portal of the SSO;
  * - INSTANCE_SUFFIX: what follows the name of a person in her instance, "example.net:4680";
- * - RABBIT_API: the management API of its RabbitMQ.
+ * - RABBIT_API: the management API of its RabbitMQ;
+ * - GRIST_PSQL: how to open psql on the database of Grist, by default the postgres of stack/compose.yml.
  */
 import { readFileSync } from "node:fs";
 

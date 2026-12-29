@@ -14,8 +14,8 @@ import {
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
 import {
-  allPeople, asOfParam, authorIdOf, GestureField, isCopyKeyOf, isNotStale, keepDate, ownerIdOf, peopleByIds, Person,
-  useCreationProof, userIdOf,
+  allPeople, asOfParam, authorIdOf, GestureField, isCopyKeyOf, isNotStale, keepDate, lockDocument, ownerIdOf, peopleByIds,
+  Person, useCreationProof, userIdOf,
 } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
@@ -181,6 +181,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     const { creation_proof: proof, copy_key: key } = req.body ?? {};
     // The move date, the proof and the grant are read and written under the same lock
     const done = await db().connection.transaction(async (m) => {
+      await lockDocument(m, docId);
       if (asOf && !await isNotStale(m, docId, "moved_at", asOf, { newer: true })) { return 409; }
       const proven = typeof proof === "string" ? await useCreationProof(m, docId, proof) :
         typeof key === "string" && await isCopyKeyOf(m, docId, key);
@@ -189,11 +190,19 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       const role = req.body.role ?? "editor";
       if (role !== "reader" && role !== "editor") { throw new ApiError("role is reader or editor", 400); }
       // Created from the drive: the document goes to its workspace, where Grist rebuilds its groups
-      if (await moveIntoDrive(db(), docId, String(req.body.source_id))) { await relinkGrants(m, docId); }
-      return poseGrant(m, docId, {
+      const moved = typeof proof === "string" && await moveIntoDrive(db(), m, docId, String(req.body.source_id));
+      if (typeof proof === "string") { await relinkGrants(m, docId); }
+      const posed = await poseGrant(m, docId, {
         source_kind: "shared_drive", source_id: String(req.body.source_id), organization_id: null, external_id: null,
         owner_instance: req.body.owner_instance ?? null, name: req.body.name ?? null, role,
       });
+      // The workspace may come after the document: the next state of the drive takes it in
+      if (typeof proof === "string" && !moved) {
+        await m.query(`UPDATE twake_grants g SET move_pending_at = now() WHERE g.id = $1 AND NOT EXISTS (
+          SELECT 1 FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id
+            WHERE x.id = g.doc_id AND d.sharing_id = g.source_id)`, [posed.grant.id]);
+      }
+      return posed;
     });
     if (done === 409) { return res.status(409).json({ applied: false }); }
     if (done === 403) { return res.status(403).json({ reason: "no_proof" }); }

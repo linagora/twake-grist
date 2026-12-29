@@ -86,6 +86,8 @@ const TABLES = [
   )`,
   // The owner of the drive, who keeps its workspace once she stops sharing it
   "ALTER TABLE twake_drives ADD COLUMN IF NOT EXISTS owner_email varchar",
+  // Set on the grant of a document created from a drive that could not go to its workspace yet
+  "ALTER TABLE twake_grants ADD COLUMN IF NOT EXISTS move_pending_at timestamptz",
 ];
 
 /** How far ahead of the clock of Grist a date of the side service may be */
@@ -112,6 +114,18 @@ export async function ensureTables(db: HomeDBManager) {
 export type GestureField = "title_at" | "trash_at" | "moved_at";
 
 /**
+ * The lock of a document, held until the transaction ends: what moves it in or out of the workspace of a drive takes
+ * it, then reads its grants.
+ * shortcut: a holder takes a second connection of the pool, so the callers at once must stay under its size (10 by
+ * default: replicas of the side service times their prefetch); the timeout only bounds those waiting for the lock.
+ */
+export async function lockDocument(manager: EntityManager, docId: string) {
+  await manager.query("SET LOCAL lock_timeout = '10s'");
+  await manager.query("INSERT INTO twake_gestures (doc_id) VALUES ($1) ON CONFLICT (doc_id) DO NOTHING", [docId]);
+  await manager.query("SELECT 1 FROM twake_gestures WHERE doc_id = $1 FOR UPDATE", [docId]);
+}
+
+/**
  * Locks the dates of a document and tells if a gesture dated `asOf` is not
  * older than the last one applied to the same field. Within the transaction
  * of the gesture: the date is kept by `keepDate`, in the same one. `newer`
@@ -120,8 +134,8 @@ export type GestureField = "title_at" | "trash_at" | "moved_at";
 export async function isNotStale(
   manager: EntityManager, docId: string, field: GestureField, asOf: Date, { newer = false } = {},
 ) {
-  await manager.query("INSERT INTO twake_gestures (doc_id) VALUES ($1) ON CONFLICT (doc_id) DO NOTHING", [docId]);
-  const rows = await manager.query(`SELECT ${field} AS at FROM twake_gestures WHERE doc_id = $1 FOR UPDATE`, [docId]);
+  await lockDocument(manager, docId);
+  const rows = await manager.query(`SELECT ${field} AS at FROM twake_gestures WHERE doc_id = $1`, [docId]);
   const last: Date | null = rows[0]?.at ?? null;
   return !last || asOf.getTime() - new Date(last).getTime() >= (newer ? 1 : 0);
 }
