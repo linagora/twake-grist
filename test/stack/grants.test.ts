@@ -173,6 +173,23 @@ test("S5: a member leaves the drive and loses the document; a removal older than
   assert.equal(await entry("frank"), undefined);
 });
 
+test("two e-mails of an instance told one by one: the removal of either keeps the person in the drive", async () => {
+  // Stack tells `member.added` for each e-mail, then the removal of the revoked one alone
+  const entries = [{ workplace_fqdn: INSTANCE("frank") },
+    { email: "frank.other@grist-drive.test", workplace_fqdn: INSTANCE("frank") }];
+  const change = async (add: unknown[], remove: unknown[], at: string) => assert.equal((await admin("POST",
+    "/grants/members/", { source_kind: "shared_drive", source_id: DRIVE, add, remove, at })).status, 200);
+  let hour = 14;
+  for (const revoked of entries) {
+    await change([entries[0]], [], `2026-12-10T${hour++}:00:00Z`);
+    await change([entries[1]], [], `2026-12-10T${hour++}:00:00Z`);
+    await change([], [revoked], `2026-12-10T${hour++}:00:00Z`);
+    assert.equal(await reads(frank), 200, JSON.stringify(revoked));
+    await change([], entries, `2026-12-10T${hour++}:00:00Z`);
+    assert.equal(await reads(frank), 403);
+  }
+});
+
 test("S3: the grant taken back, the members lose the document; the event names them", async () => {
   assert.equal((await admin("DELETE", `/documents/${docId}/grants/${grantId}/`)).status, 204);
   assert.equal(await reads(gina), 403);
