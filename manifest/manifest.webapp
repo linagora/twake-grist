@@ -2,7 +2,7 @@
   "name": "Grist",
   "name_prefix": "Twake",
   "slug": "gristng",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "webapp",
   "licence": "AGPL-3.0",
   "source": "https://github.com/linagora/twake-grist",
