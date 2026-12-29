@@ -71,13 +71,16 @@ export type GestureField = "title_at" | "trash_at" | "moved_at";
 /**
  * Locks the dates of a document and tells if a gesture dated `asOf` is not
  * older than the last one applied to the same field. Within the transaction
- * of the gesture: the date is kept by `keepDate`, in the same one.
+ * of the gesture: the date is kept by `keepDate`, in the same one. `newer`
+ * also refuses the date of that last one.
  */
-export async function isNotStale(manager: EntityManager, docId: string, field: GestureField, asOf: Date) {
+export async function isNotStale(
+  manager: EntityManager, docId: string, field: GestureField, asOf: Date, { newer = false } = {},
+) {
   await manager.query("INSERT INTO twake_gestures (doc_id) VALUES ($1) ON CONFLICT (doc_id) DO NOTHING", [docId]);
   const rows = await manager.query(`SELECT ${field} AS at FROM twake_gestures WHERE doc_id = $1 FOR UPDATE`, [docId]);
   const last: Date | null = rows[0]?.at ?? null;
-  return !last || asOf.getTime() >= new Date(last).getTime();
+  return !last || asOf.getTime() - new Date(last).getTime() >= (newer ? 1 : 0);
 }
 
 /**
@@ -137,15 +140,14 @@ export async function keepCreationProof(db: HomeDBManager, docId: string, proof:
 }
 
 /** Uses the creation proof of a document up: true when it was this one. */
-export async function useCreationProof(db: HomeDBManager, docId: string, proof: string): Promise<boolean> {
-  const result = await db.connection.query(
+export async function useCreationProof(manager: EntityManager, docId: string, proof: string): Promise<boolean> {
+  const result = await manager.query(
     `UPDATE twake_gestures SET creation_proof = NULL WHERE doc_id = $1 AND creation_proof = $2 RETURNING doc_id`,
     [docId, proof]);
   // On Postgres, TypeORM gives an UPDATE as [rows, count]
   const rows = Array.isArray(result[0]) ? result[0] : result;
   return rows.length > 0;
 }
-
 /** Every person of Grist the Workplace knows: those with a sub. */
 export async function allPeople(db: HomeDBManager): Promise<Person[]> {
   const rows: { email: string, options: any }[] = await db.connection.query(

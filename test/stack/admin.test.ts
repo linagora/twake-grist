@@ -128,6 +128,23 @@ test("the proof of a creation from Drive is used up once; a wrong one is refused
   assert.equal((await admin("POST", `/documents/${docId}/grants/`, { creation_proof: proof, as_of: "2026-12-10T12:00:00Z" })).status, 403);
 });
 
+test("a grant dated at the last move of the document or before is refused, like Docs", async () => {
+  await createFromDrive(alice, "alice", "admin-moved");
+  const data = (await events.events((e) => e.data?.placement?.dir_id === "admin-moved"))
+    .find((e) => e.data?.placement?.dir_id === "admin-moved")!.data;
+  const move = await admin("POST", `/documents/${data.id}/gestures/apply/`, {
+    field: "move", as_of: "2026-12-10T12:00:00Z", author_instance: INSTANCE("alice"),
+  });
+  assert.equal(move.status, 200);
+  const pose = (as_of: string) => admin("POST", `/documents/${data.id}/grants/`, {
+    creation_proof: data.placement.proof, source_kind: "shared_drive", source_id: `moved-${Date.now()}`, as_of,
+  });
+  assert.equal((await pose("2026-12-10T11:00:00Z")).status, 409);
+  assert.equal((await pose("2026-12-10T12:00:00Z")).status, 409);
+  // Refused, the proof is not used up
+  assert.equal((await pose("2026-12-10T13:00:00Z")).status, 201);
+});
+
 test("a source with no grant: no document to bring in step", async () => {
   const none = await admin("POST", "/grants/members/", { source_kind: "shared_drive", source_id: `none-${Date.now()}`, add: [], remove: [], at: "2026-12-10T12:00:00Z" });
   assert.deepEqual(none.body, { documents: [] });
