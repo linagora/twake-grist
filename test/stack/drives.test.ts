@@ -606,3 +606,13 @@ test("a copy made in a shared drive is born in its workspace, a copy made elsewh
   assert.ok((await docOf(alice, elsewhere)).workspace.org.owner);
   assert.equal(await docOf(bob, elsewhere), null);
 });
+
+test("an editor who did not create a document does not take it out of its drive", async () => {
+  const edited = `edited-${run}`;
+  const id = (await drive(edited, 1)).body.workspace_id;
+  await membersOfDrive(edited, 1, [ALICE, BOB]);
+  const doc = await fromDrive(alice, `${edited}-root`, edited);
+  assert.equal((await landed(doc, edited)).status, 201);
+  assert.equal((await moveOut(doc.id, edited, "bob")).status, 403);
+  assert.equal((await docOf(bob, doc.id))?.workspace.id, id);
+});
