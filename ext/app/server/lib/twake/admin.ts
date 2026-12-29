@@ -335,8 +335,9 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   /**
    * A pointer moved between a Drive and a shared drive, or between two drives:
    * the document leaves the grant of the drive left and enters the one of the
-   * drive entered. Only an owner may do it, as it gives and takes accesses. In
-   * the drive of an organization nobody acts: the move is accepted when the
+   * drive entered. Only an owner may do it, as it gives and takes accesses, and
+   * only the creator may take it out of a drive. In the drive of an
+   * organization nobody acts: the move is accepted when the
    * document is in the drive it leaves, or already in the one it enters.
    * shortcut: one date for every move of a document, where Docs keeps one per drive; a move delivered late after a
    * newer one is refused even when it touches other drives. Upgrade when moves between three drives come in a row.
@@ -354,6 +355,10 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       if (!authorId) { return res.status(403).json({ reason: "unknown_author" }); }
       const doc = await db().getDoc({ urlId: docId, userId: authorId, showAll: true }).catch(() => null);
       if (doc?.access !== "owners") { return res.status(403).json({ reason: "forbidden" }); }
+      // As Docs, which gives the owner of a drive no right over its documents: in Grist she owns them by inheritance
+      if (left && left !== arrived?.source_id && doc.createdBy !== authorId) {
+        return res.status(403).json({ reason: "forbidden" });
+      }
     } else {
       const held = new Set((await grantsOf(db().connection.manager, { docId, kind: "shared_drive" })).map((g) => g.source_id));
       if (!(left && held.has(left)) && !(arrived && held.has(arrived.source_id))) {

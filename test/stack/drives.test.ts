@@ -617,6 +617,25 @@ test("an editor who did not create a document does not take it out of its drive"
   assert.equal((await docOf(bob, doc.id))?.workspace.id, id);
 });
 
+test("the owner of a drive takes out a document she did not create no more than in Docs, its creator does", async () => {
+  const solo = `solo-${run}`;
+  // Without organization: alice owns the drive, so the documents of its workspace
+  const made = await admin("PUT", `/drives/${solo}/`, {
+    instance: `https://${INSTANCE("alice")}/`, owner_email: ALICE, name: "Solo", root_id: `${solo}-root`, at: at(1),
+  });
+  const id = made.body.workspace_id;
+  await membersOfDrive(solo, 1, [ALICE, BOB]);
+  const doc = (await bob.request(`${GRIST}/o/docs/api/workspaces/${id}/docs`,
+    { method: "POST", headers: asGrist, body: JSON.stringify({ name: `His ${run}` }) }).then((r) => r.json())) as string;
+  const pointer = (await events.events((e) => e.data?.id === doc)).find((e) => e.data?.id === doc)!.data.placement;
+  assert.equal((await landed({ id: doc, proof: pointer.proof }, solo)).status, 201);
+  assert.equal((await moveOut(doc, solo, "alice")).status, 403);
+  assert.equal((await docOf(bob, doc))?.workspace.id, id);
+  assert.equal((await moveOut(doc, solo, "bob")).status, 200);
+  assert.notEqual((await docOf(bob, doc))?.workspace.id, id);
+  assert.equal(await docOf(alice, doc), null);
+});
+
 /** A copy of a document of the drive of `name`, and its grant, which the side service may deliver again */
 const copyOfDriveDocument = async (name: string) => {
   const source = await fromDrive(alice, `${name}-root`, name);
