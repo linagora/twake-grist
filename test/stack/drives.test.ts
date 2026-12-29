@@ -587,3 +587,22 @@ test("a move out keeps its grant until the document is out of the workspace, to 
   assert.equal(moved.status, 200);
   assert.equal(await docOf(bob, doc.id), null);
 });
+
+test("a copy made in a shared drive is born in its workspace, a copy made elsewhere in the personal site", async () => {
+  const copies = `copies-${run}`;
+  const id = (await drive(copies, 1)).body.workspace_id;
+  await membersOfDrive(copies, 1, [ALICE, BOB]);
+  const source = await fromDrive(alice, `${copies}-root`, copies);
+  assert.equal((await landed(source, copies)).status, 201);
+  const copy = async (key: string) => (await admin("POST", `/documents/${source.id}/copies/`,
+    { key, owner_instance: INSTANCE("alice") })).body.id as string;
+  const inside = await copy(`${INSTANCE("alice")}:in-${run}`);
+  assert.equal((await admin("POST", `/documents/${inside}/grants/`, {
+    copy_key: `${INSTANCE("alice")}:in-${run}`, as_of: at(2), source_kind: "shared_drive", source_id: copies,
+    name: "Drive", owner_instance: INSTANCE("alice"),
+  })).status, 201);
+  assert.equal((await docOf(bob, inside))?.workspace.id, id);
+  const elsewhere = await copy(`${INSTANCE("alice")}:out-${run}`);
+  assert.ok((await docOf(alice, elsewhere)).workspace.org.owner);
+  assert.equal(await docOf(bob, elsewhere), null);
+});
