@@ -268,8 +268,9 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   app.put("/twake-service/grants/members/", ...admin, expressWrap(async (req, res) => {
     const { kind, id } = sourceParam(req.body);
     const asOf = asOfParam(req.body?.as_of);
+    const [owner] = membersParam(req.body?.owner ? [req.body.owner] : []);
     const done = await inTransaction(db(), async (m) => {
-      const change = await writeMembers(db(), m, kind, id, membersParam(req.body?.members), asOf);
+      const change = await writeMembers(db(), m, kind, id, membersParam(req.body?.members), asOf, owner);
       return change && { change, grants: await grantsToReport(m, kind, id, asOf) };
     });
     if (kind === "shared_drive") { await syncDriveWorkspace(db(), id); }

@@ -1408,3 +1408,41 @@ test("an empty list of members does not end an organization drive", async () => 
   assert.equal(await d.state(), "live");
   assert.deepEqual(await kept(d.ws, d.docs), { docs: both(d.ws), trashed: false });
 });
+
+/** The list of an ended drive of a person, as the side service gives it: no member, and its owner */
+const endedOwnedBy = (name: string, s: number, email: string) => admin("PUT", "/grants/members/",
+  { source_kind: "shared_drive", source_id: name, as_of: at(s), members: [], owner: { email } });
+const entryOf = async (email: string, id: string) =>
+  (await admin("POST", "/entry-points/", { people: [email], within: id })).body.results[email].entry_points[0];
+
+test("the owner of an ended drive of a person gets an access of her own to what was in it, once", async () => {
+  const name = `ended-own-${run}`;
+  // Documents of bob in the drive and in no workspace: alice reaches them through its teams only
+  const [doc] = await pendingDocs(name, bob, "bob");
+  assert.equal((await entryOf(ALICE, doc)).in_drive, true);
+  assert.equal((await endedOwnedBy(name, 3, ALICE)).status, 200);
+  const { role, in_drive } = await entryOf(ALICE, doc);
+  assert.deepEqual({ role, in_drive }, { role: "editor", in_drive: false });
+  // She loses it: neither the same state again, an older one nor a newer one gives it back
+  assert.equal((await bob.request(`${GRIST}/o/docs/api/docs/${doc}/access`,
+    { method: "PATCH", headers: asGrist, body: JSON.stringify({ delta: { users: { [ALICE]: null } } }) })).status, 200);
+  for (const s of [3, 2, 4]) {
+    await endedOwnedBy(name, s, ALICE);
+    assert.equal(await docOf(alice, doc), null, `state ${s}`);
+  }
+});
+
+test("the owner named by the ended state gets the workspace of a drive recorded without her", async () => {
+  const name = `ended-named-${run}`;
+  const docs = await unnamedDrive(name, "nobody");
+  assert.equal((await endedOwnedBy(name, 2, ALICE)).status, 200);
+  assert.equal((await docOf(alice, docs.bobs))?.access, "owners");
+  assert.equal(await docOf(bob, docs.bobs), null);
+});
+
+test("an owner named with an organization drive is ignored", async () => {
+  const name = `ended-org-owner-${run}`;
+  const d = await orgDrive(name);
+  assert.equal((await endedOwnedBy(name, 2, ALICE)).status, 200);
+  await assertNobodyReaches(d.docs);
+});
