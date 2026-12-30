@@ -231,3 +231,16 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: a root goes to one drive after another, and the events of the earlier one can come last.
 - Limit: no state of a drive carries its creation date, so the earliest date of its states stands for it (`twake_drives.made_at`), from the one that made its workspace. A drive whose creation was lost looks as recent as the first state received, and a drive dated before it on the same root then gets no workspace for good. A drive refused while a newer one was dated by its first state stays refused when that one's creation comes later and older. Drives recorded before the column have no such date and are treated as older. Two drives of one root told at the same moment are not serialized.
+
+## 2026-12-30, [Product] A deleted drive of an organization goes to the trash of Grist
+
+- Decision: when a drive of an organization is deleted, its workspace goes to the trash of Grist, and all its members lose access, the documents they created in it included. Grist empties its trash after 30 days.
+- Decided by: Crash-- (CTO), 2026-12-30
+- Scope: drives of an organization. The purge is that of Grist (`app/gen-server/lib/Housekeeper.ts`, `AGE_THRESHOLD_OFFSET`).
+
+## 2026-12-30, [Architecture] How Grist knows a drive of an organization, and applies its end
+
+- Decision: Grist records the kind of a drive when it makes it (`twake_drives.of_organization`): of an organization when the slug of the owner instance is the id of the organization, else of a person. Grist derives it with the test the stack makes: no event names the kind. The accesses of an organization drive are taken off at the first message of its end, whichever of `drive.removed`, the empty list of members or the trash of its folder arrives first. Its workspace, restored from the trash, has no member; destroyed, it is deleted.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: no member owns the drive of an organization, and the messages of its end come in any order. Its workspace goes to the trash of Grist because Grist follows Drive, where the folder of a deleted drive goes to the trash.
+- Scope: a drive of a person is under the decision of 2026-12-26. The column is added at start. To go back, deploy the previous code, which ignores it, then `ALTER TABLE twake_drives DROP COLUMN IF EXISTS of_organization`.

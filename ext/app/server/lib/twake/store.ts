@@ -100,6 +100,8 @@ const TABLES = [
   "ALTER TABLE twake_grants ADD COLUMN IF NOT EXISTS move_pending_at timestamptz",
   // The earliest date of the states of a drive with a workspace: unlike `at`, it stands for the age of the drive
   "ALTER TABLE twake_drives ADD COLUMN IF NOT EXISTS made_at timestamptz",
+  // A drive of an organization, which no person owns. NULL on a removal left before any workspace
+  "ALTER TABLE twake_drives ADD COLUMN IF NOT EXISTS of_organization boolean",
 ];
 
 /** How far ahead of the clock of Grist a date of the side service may be */
