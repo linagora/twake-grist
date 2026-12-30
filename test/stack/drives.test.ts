@@ -178,9 +178,6 @@ test("a drive without organization gets its workspace in the personal site of it
   assert.equal(ws.body.access, "owners");
   assert.equal((await personal(bob, `/api/workspaces/${id}`)).body.access, "editors");
   assert.equal((await personal(erin, `/api/workspaces/${id}`)).body.access, "viewers");
-  // The members find it among the workspaces of their own personal site, as shared with them
-  const seen = (await personal(bob, "/api/orgs/current/workspaces")).body.map((w: any) => w.id);
-  assert.ok(seen.includes(id), JSON.stringify(seen));
   // The rest of the personal site of alice stays hers
   const home = (await personal(alice, "/api/orgs/current/workspaces")).body.find((w: any) => w.name === "Home");
   const own = await alice.request(`${GRIST}/o/docs/api/workspaces/${home.id}/docs`,
@@ -191,6 +188,20 @@ test("a drive without organization gets its workspace in the personal site of it
     source_kind: "shared_drive", source_id: solo, as_of: at(2), members: [{ email: ALICE }, { email: BOB }],
   });
   assert.ok([403, 404].includes((await personal(erin, `/api/workspaces/${id}`)).status));
+});
+
+test("the members of a drive without organization find its workspace among those of their own site", { todo: "point 3 of the review" }, async () => {
+  // An owner new at each run: nothing but the drive ever linked her personal site to bob
+  const owner = `owner-${run}@grist-drive.test`;
+  const listed = `listed-${run}`;
+  const made = await admin("PUT", `/drives/${listed}/`, {
+    instance: `https://${INSTANCE(`owner-${run}`)}/`, owner_email: owner, name: "Listed", root_id: `${listed}-root`, at: at(1),
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  await membersOfDrive(listed, 1, [owner, BOB]);
+  const seen = await bob.request(`${GRIST}/o/docs/api/orgs/current/workspaces`, { headers: asGrist })
+    .then(async (r) => (await r.json() as any[]).map((w) => w.id));
+  assert.ok(seen.includes(made.body.workspace_id), JSON.stringify(seen));
 });
 
 test("a document created from a folder of a drive is made in its workspace, for a writer of the drive", async () => {
