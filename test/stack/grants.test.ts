@@ -119,6 +119,12 @@ test("a full list is reported on the documents whose members it changes, and aga
   });
   assert.equal(added.body.documents.length, 2);
   assert.deepEqual(await reports("2026-12-10T12:05:00Z", ...both), []);
+
+  // Members known by their instance alone are told apart by it
+  const byInstance = async (as_of: string, uid: string) => ids((await admin("PUT", "/grants/members/",
+    { ...source, members: [{ workplace_fqdn: INSTANCE(uid) }], as_of })).body.documents);
+  assert.deepEqual(await byInstance("2026-12-10T12:06:00Z", "frank"), [first, second].sort());
+  assert.deepEqual(await byInstance("2026-12-10T12:07:00Z", "gina"), [first, second].sort());
 });
 
 test("a source is a shared drive or a group with an id, a grant is named by its id", async () => {
