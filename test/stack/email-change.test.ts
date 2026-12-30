@@ -51,9 +51,32 @@ async function driveDoc(name: string, members: { email: string, workplace_fqdn?:
 const T0 = "2026-12-20T10:00:00Z";
 const T1 = "2026-12-20T11:00:00Z";
 const T2 = "2026-12-20T12:00:00Z";
+const T3 = "2026-12-20T13:00:00Z";
 
 before(async () => { events = await listen("email-change"); });
 after(() => events.close());
+
+test("the account and the rows move to the new e-mail; the change that follows from the stack keeps the access",
+  async () => {
+    const [old, now] = [mail("bob"), `bob.new-${RUN}@grist-drive.test`];
+    await person("bob");
+    const name = psql(`SELECT u.name FROM users u JOIN logins l ON l.user_id = u.id WHERE l.email = '${old}'`);
+    const drive = await driveDoc("moved", [{ email: old, workplace_fqdn: host("bob") }]);
+    assert.ok((await drive.subs()).includes(`bob-${RUN}`));
+
+    assert.deepEqual((await change(old, now, T1)).body, { changed: true });
+    assert.equal(logins(old), 0);
+    assert.equal(logins(now), 1);
+    assert.equal(psql(`SELECT u.name FROM users u JOIN logins l ON l.user_id = u.id WHERE l.email = '${now}'`), name);
+    assert.deepEqual(rowsOf(drive.source), [`${now}:${host("bob")}:false`]);
+
+    assert.equal((await admin("POST", "/grants/members/", {
+      source_kind: "shared_drive", source_id: drive.source, at: T2,
+      add: [{ email: now, workplace_fqdn: host("bob") }], remove: [{ email: old }],
+    })).status, 200);
+    assert.ok((await drive.subs()).includes(`bob-${RUN}`));
+    assert.deepEqual(rowsOf(drive.source).filter((r) => r.endsWith(":false")), [`${now}:${host("bob")}:false`]);
+  });
 
 test("the change from the stack first, then the route: one row, the access kept", async () => {
   const [old, now] = [mail("carl"), `carl.new-${RUN}@grist-drive.test`];
@@ -81,6 +104,88 @@ test("the rows of both e-mails in one drive meet in one, with the stronger right
   assert.deepEqual(rowsOf(drive.source), [`${now}:${host("lea")}:false`]);
   assert.equal(psql(`SELECT read_only FROM twake_source_members WHERE source_id = '${drive.source}'`), "f");
   assert.ok((await drive.subs()).includes(`lea-${RUN}`));
+});
+
+test("a list that still names the former e-mail makes no account at it and keeps the access", async () => {
+  const [old, now] = [mail("dina"), `dina.new-${RUN}@grist-drive.test`];
+  await person("dina");
+  const drive = await driveDoc("old-list", [{ email: old, workplace_fqdn: host("dina") }]);
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  assert.equal((await admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: drive.source, members: [{ email: old, workplace_fqdn: host("dina") }],
+    as_of: T2,
+  })).status, 200);
+  assert.equal(logins(old), 0);
+  assert.ok((await drive.subs()).includes(`dina-${RUN}`));
+  assert.deepEqual(rowsOf(drive.source), [`${now}:${host("dina")}:false`]);
+});
+
+test("a user.created played again with the former e-mail makes no account at it", async () => {
+  const [old, now] = [mail("mo"), `mo.new-${RUN}@grist-drive.test`];
+  await person("mo");
+  assert.equal((await change(old, now, T1)).status, 200);
+  const again = await admin("POST", "/users/", { email: old, sub: `mo-${RUN}`, workplace_fqdn: host("mo") });
+  assert.deepEqual([again.status, again.body?.created], [200, false]);
+  assert.deepEqual([logins(old), logins(now)], [0, 1]);
+  assert.equal(psql(`SELECT count(*) FROM users
+    WHERE lower(options::jsonb -> 'ssoExtraInfo' ->> 'workplaceFqdn') = lower('${host("mo")}')`), "1");
+});
+
+test("a user.created of another sub at the former e-mail is refused and writes nothing", async () => {
+  const [old, now] = [mail("quin"), `quin.new-${RUN}@grist-drive.test`];
+  await person("quin");
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  const other = await admin("POST", "/users/", { email: old, sub: `rae-${RUN}`, workplace_fqdn: host("rae") });
+  assert.equal(other.status, 409);
+  assert.deepEqual([logins(old), logins(now)], [0, 1]);
+  assert.equal(psql(`SELECT u.options::jsonb -> 'ssoExtraInfo' ->> 'sub' FROM users u
+    JOIN logins l ON l.user_id = u.id WHERE l.email = '${now}'`), `quin-${RUN}`);
+});
+
+test("a copy whose event names the former e-mail is made by her account", async () => {
+  const [old, now] = [mail("pia"), `pia.new-${RUN}@grist-drive.test`];
+  await person("pia");
+  const drive = await driveDoc("copy-from", [{ email: old, workplace_fqdn: host("pia") }]);
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  const copy = await admin("POST", `/documents/${drive.id}/copies/`, {
+    key: `${host("pia")}:copy-${RUN}`, author_instance: host("pia"), author_email: old, title: "Copy",
+  });
+  assert.equal(copy.status, 201, JSON.stringify(copy.body));
+  assert.deepEqual((await admin("GET", `/documents/${copy.body.id}/`)).body.owners.map((o: any) => o.sub), [`pia-${RUN}`]);
+});
+
+test("a gesture whose event names the former e-mail is applied by her account", async () => {
+  const [old, now] = [mail("rob"), `rob.new-${RUN}@grist-drive.test`];
+  await person("rob");
+  const drive = await driveDoc("gesture-from", [{ email: old, workplace_fqdn: host("rob") }]);
+  const mine = (await admin("POST", `/documents/${drive.id}/copies/`, {
+    key: `${host("rob")}:mine-${RUN}`, author_instance: host("rob"), author_email: old,
+  })).body.id;
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  const renamed = await admin("POST", `/documents/${mine}/gestures/apply/`, {
+    field: "title", title: "Renamed", as_of: T2, author_instance: host("rob"), author_email: old,
+  });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.equal((await admin("GET", `/documents/${mine}/`)).body.title, "Renamed");
+});
+
+test("a move whose event names the former e-mail is applied by her account", async () => {
+  const [old, now] = [mail("sue"), `sue.new-${RUN}@grist-drive.test`];
+  await person("sue");
+  const drive = await driveDoc("move-from", [{ email: old, workplace_fqdn: host("sue") }]);
+  const mine = (await admin("POST", `/documents/${drive.id}/copies/`, {
+    key: `${host("sue")}:move-${RUN}`, author_instance: host("sue"), author_email: old,
+  })).body.id;
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  const moved = await admin("POST", `/documents/${mine}/gestures/apply/`, {
+    field: "move", as_of: T2, author_instance: host("sue"), author_email: old,
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
 });
 
 test("a group: the removal that names the new e-mail takes the row", async () => {
@@ -139,4 +244,17 @@ test("B to C received before A to B ends at C", async () => {
   assert.deepEqual([logins(a), logins(b), logins(c)], [0, 0, 1]);
   assert.deepEqual(rowsOf(drive.source), [`${c}:${host("ida")}:false`]);
   assert.ok((await drive.subs()).includes(`ida-${RUN}`));
+});
+
+test("A to B then B to A ends at A, in either order of arrival", async () => {
+  for (const [uid, order] of [["jo", "in order"], ["kim", "out of order"]] as const) {
+    const [a, b] = [mail(uid), `${uid}.b-${RUN}@grist-drive.test`];
+    await person(uid);
+    const there = () => change(a, b, T1), back = () => change(b, a, T3);
+    if (order === "in order") { await there(); await back(); } else { await back(); await there(); }
+    assert.deepEqual([logins(a), logins(b)], [1, 0], order);
+    // A list that names either e-mail is read at A
+    const drive = await driveDoc(`back-${uid}`, [{ email: b, workplace_fqdn: host(uid) }]);
+    assert.deepEqual(rowsOf(drive.source), [`${a}:${host(uid)}:false`], order);
+  }
 });
