@@ -210,7 +210,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       [instance, rootId, sharingId, at])).length) {
         await saveDrive(m, { sharing_id: sharingId, workspace_id: null, owner_instance: instance, root_id: rootId,
           owner_email: text(req.body?.owner_email) || null, state: "removed", at,
-          of_organization: isOrganizationInstance(instance, text(req.body?.organization_id)) });
+          of_organization: orgDrive ?? isOrganizationInstance(instance, text(req.body?.organization_id)) });
         return { state: "removed" as const, workspace_id: null, created: false };
       }
       if (step.action === "make") {

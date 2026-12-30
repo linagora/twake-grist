@@ -1611,3 +1611,17 @@ test("a root shared again before the removal of its old organization drive comes
   assert.equal((await docOf(alice, d.docs[0]))?.access, "editors");
   assert.equal((await admin("GET", `/drives/${name}-again/`)).body.state, "live");
 });
+
+test("a drive that gets no workspace is recorded with its kind", async () => {
+  const cases = [["organization", ACME, undefined, "t"], ["told", "alice", true, "t"], ["person", "alice", undefined, "f"]];
+  for (const [label, owner, orgDrive, kind] of cases as [string, string, boolean | undefined, string][]) {
+    const name = `unmade-${label}-${run}`;
+    const state = (sharingId: string, s: number, field?: boolean) => admin("PUT", `/drives/${sharingId}/`, {
+      instance: `https://${INSTANCE(owner)}/`, organization_id: ACME, name, root_id: `${name}-root`, at: at(s),
+      org_drive: field,
+    });
+    await state(name, 1);
+    assert.equal((await state(`${name}-earlier`, 0, orgDrive)).body.workspace_id, null);
+    assert.equal(await kindOf(`${name}-earlier`), kind, label);
+  }
+});
