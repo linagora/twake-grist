@@ -244,6 +244,7 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: no member owns the drive of an organization, and the messages of its end come in any order. Its workspace goes to the trash of Grist because Grist follows Drive, where the folder of a deleted drive goes to the trash.
 - Scope: a drive of a person is under the decision of 2026-12-26. The column is added at start. To go back, deploy the previous code, which ignores it, then `ALTER TABLE twake_drives DROP COLUMN IF EXISTS of_organization`.
+- Limit: the workspace goes to the trash of Grist on `drive.removed` only. When that message is lost, the accesses are still taken off by the empty member list, and the workspace stays out of the trash.
 
 ## 2026-12-30, [Architecture] The end of a drive of a person leaves its owner an access of her own
 
@@ -257,7 +258,7 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decision: when `drive.removed` could name no owner (team site, no `owner_email`, instance unknown), the ended state that names her gives her the workspace and takes off the others' direct accesses, as the removal would have. An owner no list of members ever named gets it too. This is done once.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: the ended state is the first message that says who owns the drive.
-- Scope: drives of a person that are no longer live.
+- Scope: drives of a person that are no longer live. Docs differs here: an owner no list ever named gets nothing from the end of her drive there (an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)).
 
 ## 2026-12-30, [Architecture] A kind told after the end of a drive is applied
 
