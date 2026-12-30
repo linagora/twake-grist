@@ -962,3 +962,54 @@ test("a drive whose members are not direct users of its workspace yet catches up
   await solo(name, 2);
   assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
 });
+
+/** A document bob made in the drive `from`, of which `alsoOwner` is a direct owner too, moved to `to` once he left */
+const leftBehind = async (from: string, to: string, alsoOwner?: string, cut = false) => {
+  const fromId = (await drive(from, 1)).body.workspace_id;
+  await membersOfDrive(from, 1, [ALICE, BOB]);
+  const doc = (await api(bob, "POST", `/api/workspaces/${fromId}/docs`, { name: from })).body as string;
+  if (alsoOwner) {
+    const delta = { users: { [alsoOwner]: "owners" } };
+    assert.equal((await api(bob, "PATCH", `/api/docs/${doc}/access`, { delta })).status, 200);
+  }
+  if (cut) {
+    const delta = { maxInheritedRole: null };
+    assert.equal((await api(bob, "PATCH", `/api/docs/${doc}/access`, { delta })).status, 200);
+  }
+  const pointer = (await events.events((e) => e.data?.id === doc)).find((e) => e.data?.id === doc)!.data.placement;
+  assert.equal((await landed({ id: doc, proof: pointer.proof }, from)).status, 201);
+  await membersOfDrive(from, 2, [ALICE]);
+  await membersOfDrive(to, 2, [ALICE]);
+  assert.equal((await admin("POST", `/documents/${doc}/gestures/apply/`, {
+    field: "move", as_of: at(20), left: from, arrived: { source_id: to, owner_instance: INSTANCE("alice") },
+  })).status, 200);
+  return doc;
+};
+
+test("a document left behind before the drive it moved to has its workspace enters it once it has one", async () => {
+  const from = `early-move-${run}`;
+  const to = `${from}-to`;
+  const doc = await leftBehind(from, to, ERIN);
+  const toId = (await drive(to, 30)).body.workspace_id;
+  assert.deepEqual((await remove(from, 31, true)).body, { state: "destroyed" });
+  assert.equal((await docOf(alice, doc))?.workspace.id, toId);
+});
+
+test("a document cut from its workspace, with an owner outside the drive, still moves to another drive", async () => {
+  const from = `cut-move-${run}`;
+  const to = `${from}-to`;
+  await drive(to, 1);
+  const doc = await leftBehind(from, to, ERIN, true);
+  assert.equal(await docOf(bob, doc), null);
+});
+
+test("a document Grist does not let into a drive of another site goes with the drive it left", async () => {
+  const from = `kept-out-${run}`;
+  const to = `${from}-to`;
+  const toId = (await solo(to, 1)).body.workspace_id;
+  const doc = await leftBehind(from, to);
+  await solo(to, 2);
+  assert.notEqual((await docOf(alice, doc))?.workspace.id, toId);
+  assert.deepEqual((await remove(from, 31, true)).body, { state: "destroyed" });
+  assert.equal(await docOf(alice, doc), null);
+});

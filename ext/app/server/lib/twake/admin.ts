@@ -373,9 +373,8 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       if (!await isNotStale(m, docId, "moved_at", asOf)) { return null; }
       // Out of the drive, out of its workspace, which the members of the drive reach: before the grant goes, so that a
       // failure keeps the move to be tried again
-      if (left && left !== arrived?.source_id) {
+      const due = Boolean(left && left !== arrived?.source_id) &&
         await leaveDriveWorkspace(db(), m, docId, (sharingId) => sharingId === left, arrived?.source_id);
-      }
       let posed: GrantRow | null = null;
       let taken: GrantRow | null = null;
       if (arrived) {
@@ -384,6 +383,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
           owner_instance: arrived.owner_instance ?? null, name: arrived.name ?? null, role: "editor",
         });
         if (result.created) { posed = result.grant; }
+        if (due) { await settlePendingMove(m, docId, arrived.source_id); }
         // The members the stack read with the move; without them, those the teams of the drive already hold
         if (Array.isArray(arrived.members) && arrived.members_as_of) {
           await writeMembers(db(), m, "shared_drive", arrived.source_id, membersParam(arrived.members),
