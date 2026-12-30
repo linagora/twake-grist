@@ -1662,3 +1662,16 @@ test("a drive keeps its public links when an earlier one on its root is told aft
   await tellItAll(`${name}-earlier`, ACME);
   assert.ok(await reached(d.docs[1]));
 });
+
+test("a live organization drive whose list becomes empty keeps its public links, and takes its members back", async () => {
+  const name = `emptied-live-${run}`;
+  const d = await orgDrive(name);
+  await open(d.docs[1]);
+  await d.emptied(2);
+  assert.equal(await d.state(), "live");
+  for (const who of [alice, bob]) { assert.equal(await docOf(who, d.docs[0]), null); }
+  assert.ok(await reached(d.docs[1]));
+  await membersOfDrive(name, 3, [ALICE, BOB]);
+  for (const who of [alice, bob]) { assert.equal((await docOf(who, d.docs[0]))?.access, "editors"); }
+  assert.ok(await reached(d.docs[1]));
+});
