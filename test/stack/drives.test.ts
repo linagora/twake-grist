@@ -1432,11 +1432,13 @@ test("the owner of an ended drive of a person gets an access of her own to what 
   }
 });
 
-test("the owner named by the ended state gets the workspace of a drive recorded without her", async () => {
+test("the owner named by the ended state gets what a member made in a drive recorded without her", async () => {
   const name = `ended-named-${run}`;
   const docs = await unnamedDrive(name, "nobody");
+  assert.equal((await docOf(bob, docs.bobs))?.access, "owners");
   assert.equal((await endedOwnedBy(name, 2, ALICE)).status, 200);
   assert.equal((await docOf(alice, docs.bobs))?.access, "owners");
+  // decisions.md, 2026-12-26: a member who loses a drive loses the documents she made in its workspace
   assert.equal(await docOf(bob, docs.bobs), null);
 });
 
