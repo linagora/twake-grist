@@ -4,7 +4,7 @@ import { QueryResult } from "app/gen-server/lib/homedb/Interfaces";
 import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import { copyDocument } from "app/server/lib/twake/copies";
-import { leaveDriveWorkspace, moveIntoDrive, settlePendingMove } from "app/server/lib/twake/drives";
+import { leaveDriveWorkspace, moveIntoDrive, settlePendingMove, syncDriveWorkspace } from "app/server/lib/twake/drives";
 import { EVENT_TYPES, EventType, makeEvent } from "app/server/lib/twake/events";
 import {
   Change, changeMembers, grantById, grantEventOf, grantOf, GrantRow, grantsOf, grantsToReport, inDrive, keepReported,
@@ -259,6 +259,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     if (!found) { return res.status(404).json({ reason: "no_grant" }); }
     const change = await db().connection.transaction((m) =>
       writeMembers(db(), m, found.source_kind, found.source_id, membersParam(req.body?.members), asOfParam(req.body?.as_of)));
+    if (found.source_kind === "shared_drive") { await syncDriveWorkspace(db(), found.source_id); }
     if (!change) { return res.status(409).json({ as_of: ["A more recent list of members was already given."] }); }
     res.json(await membersReport(db(), found.doc_id, change));
   }));
@@ -271,6 +272,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       const change = await writeMembers(db(), m, kind, id, membersParam(req.body?.members), asOf);
       return change && { change, grants: await grantsToReport(m, kind, id, asOf) };
     });
+    if (kind === "shared_drive") { await syncDriveWorkspace(db(), id); }
     res.json({ documents: done ? await reportsOf(done.grants, done.change) : [] });
   }));
   app.post("/twake-service/grants/members/", ...admin, expressWrap(async (req, res) => {
@@ -282,6 +284,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       await keepReported(m, kind, id, before);
       return done;
     });
+    if (kind === "shared_drive") { await syncDriveWorkspace(db(), id); }
     res.json({ documents: await reportsOf(await grantsOf(db().connection.manager, { kind, id }), change) });
   }));
 
@@ -395,6 +398,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       return { posed, taken };
     });
     if (!done) { return res.status(409).json({ reason: "stale" }); }
+    if (arrived) { await syncDriveWorkspace(db(), arrived.source_id); }
     if (done.posed) { await publishGrant(EVENT_TYPES.grantCreated, done.posed); }
     if (done.taken) { await publishGrant(EVENT_TYPES.grantDeleted, done.taken, await teamMembersOf(db(), done.taken)); }
     res.json({});
