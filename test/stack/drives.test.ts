@@ -797,3 +797,30 @@ test("a root back from the trash before its removal comes leaves the workspace t
   assert.deepEqual((await remove(name, 2)).body, { state: "revoked" });
   await assertKeptByAlice(shared);
 });
+
+/** A new drive on the root of `name`, which bob is not a member of */
+const sharedAgain = async (name: string, s: number) => {
+  const made = await admin("PUT", `/drives/${name}-again/`, {
+    instance: `https://${INSTANCE("alice")}/`, organization_id: ACME, owner_email: ALICE, name, root_id: `${name}-root`,
+    at: at(s),
+  });
+  await membersOfDrive(`${name}-again`, s, [ALICE]);
+  return made.body.workspace_id as number;
+};
+
+test("a root shared again before the removal of its old drive comes leaves the old accesses behind", async () => {
+  const name = `recreated-${run}`;
+  const shared = await sharedByBob(name);
+  assert.equal(await sharedAgain(name, 3), shared.id);
+  await remove(name, 2, false, "alice", "revoked");
+  await assertKeptByAlice(shared);
+});
+
+test("a root trashed, restored and shared again before the restoration comes leaves the old accesses behind", async () => {
+  const name = `replanted-${run}`;
+  const shared = await sharedByBob(name);
+  await remove(name, 2);
+  assert.equal(await sharedAgain(name, 4), shared.id);
+  await restore(name, 3);
+  await assertKeptByAlice(shared);
+});
