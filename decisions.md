@@ -216,7 +216,7 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO), for the means.
 - Why: Grist lists the workspaces of a personal site to its direct users only, not through teams.
 - Scope: personal sites only; this completes "the teams of the drive are its only way in" of the 2026-12-24 entry.
-- Limit: the owner sees the members as direct collaborators of the workspace and can change them until the next event about its members. A share she makes by hand on that workspace, with a member or a former member, is replaced. A drive that already has its workspace catches up at its next state. `GRIST_DEFAULT_PRODUCT` stays at `Free`, the server default: a product that limits workspace sharing makes the member events of such a drive fail.
+- Limit: the owner sees the members as direct collaborators of the workspace and can change them until the next event about its members. A share she makes by hand on that workspace, with a member or a former member, is replaced. A drive that already has its workspace catches up at its next state. `GRIST_DEFAULT_PRODUCT` stays at `Free`, the server default. With a product that limits workspace sharing, only the listing is lost: Grist's refusal is logged, and teams, accesses and removals still apply.
 
 ## 2026-12-30, [Product] A document waits for the workspace of the drive it moved to
 
