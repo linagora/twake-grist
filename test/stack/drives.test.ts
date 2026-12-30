@@ -764,3 +764,36 @@ test("a request does not wait for ever for the document another one holds", asyn
     holder.close();
   }
 });
+
+/** A drive of alice in the site of acme, where bob made a document that erin, outside the drive, reads */
+const sharedByBob = async (name: string) => {
+  const made = await admin("PUT", `/drives/${name}/`, {
+    instance: `https://${INSTANCE("alice")}/`, organization_id: ACME, owner_email: ALICE, name, root_id: `${name}-root`,
+    at: at(1),
+  });
+  const id = made.body.workspace_id as number;
+  await membersOfDrive(name, 1, [ALICE, BOB]);
+  const doc = (await api(bob, "POST", `/api/workspaces/${id}/docs`, { name })).body as string;
+  const delta = { users: { [ERIN]: "viewers" } };
+  assert.equal((await api(bob, "PATCH", `/api/docs/${doc}/access`, { delta })).status, 200);
+  const erin = new Browser();
+  await erin.login(`${GRIST}/o/docs/`, "erin");
+  assert.equal((await docOf(erin, doc))?.access, "viewers");
+  return { id, doc, erin };
+};
+/** The workspace and the document stay with the owner of the drive, out of the trash */
+const assertKeptByAlice = async ({ id, doc, erin }: Awaited<ReturnType<typeof sharedByBob>>) => {
+  const ws = (await api(alice, "GET", `/api/workspaces/${id}`)).body;
+  assert.equal(ws.access, "owners", JSON.stringify(ws));
+  assert.equal(ws.removedAt ?? null, null);
+  assert.equal((await docOf(alice, doc))?.access, "owners");
+  for (const who of [bob, erin]) { assert.equal(await docOf(who, doc), null); }
+};
+
+test("a root back from the trash before its removal comes leaves the workspace to the owner alone", async () => {
+  const name = `crossed-${run}`;
+  const shared = await sharedByBob(name);
+  assert.deepEqual((await restore(name, 3)).body, { state: "revoked" });
+  assert.deepEqual((await remove(name, 2)).body, { state: "revoked" });
+  await assertKeptByAlice(shared);
+});

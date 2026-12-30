@@ -70,6 +70,11 @@ test("only a root back from the trash takes its workspace back, for its owner, a
   assert.deepEqual(driveStep(null, { kind: "restore", at: T1 }), { state: "live", action: null });
 });
 
+test("a newer return of the root revokes a drive still live, and the older removal then changes nothing", () => {
+  assert.deepEqual(driveStep({ state: "live", at: T1 }, { kind: "restore", at: T2 }), { state: "revoked", action: "keep" });
+  assert.deepEqual(driveStep({ state: "revoked", at: T2 }, { kind: "remove", at: T1 }), { state: "revoked", action: null });
+});
+
 test("removals and restorations follow their dates, even delivered in the other order", () => {
   const [t1, t2, t3, t4, t5, t6] = [1, 2, 3, 4, 5, 6].map((h) => new Date(Date.UTC(2026, 11, 24, h)));
   let known: { state: DriveState, at: Date } = { state: "live", at: t1 };
