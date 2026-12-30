@@ -52,7 +52,7 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decision: `PUT /twake-service/grants/members/` reports a document when the members of the source are not those last reported for it (a document new to the source included), and again when the same list, of the same date, is delivered again, with the members it removed. A member event is still reported on every document of the source.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
 - Why: the side service brings the pointers in step on each reported document, so a list that changed nothing cost it a pass over the whole drive. Docs reports the changed documents only.
-- Scope: each grant keeps the members last reported for it (e-mail and read only). The first list after the upgrade is reported on every document.
+- Scope: each grant keeps the members last reported for it (e-mail, instance and read only). The first list after an upgrade that changes what a grant keeps is reported on every document, and a member event before it leaves what each grant keeps as it is.
 - Limit: once a later list was handled, an earlier one delivered again is refused as older, and a later one that changes nothing is not reported again. A side service stopped before its commands left is then caught up by its night pass.
 
 ## 2026-12-24, [Product] A document made from Drive goes to the personal site of its creator

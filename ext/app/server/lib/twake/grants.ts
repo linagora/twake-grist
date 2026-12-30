@@ -528,7 +528,8 @@ export async function changeMembers(db: HomeDBManager, m: EntityManager, kind: s
 
 /** The members of a source, as a grant keeps those it was last reported with */
 export const listOf = async (m: EntityManager, kind: string, id: string): Promise<string> => (await m.query(
-  `SELECT coalesce(json_agg(json_build_array(email, read_only) ORDER BY email)::text, '[]') AS list
+  `SELECT coalesce(json_agg(json_build_array(email, workplace_fqdn, read_only) ORDER BY email, workplace_fqdn)::text,
+    '[]') AS list
     FROM twake_source_members WHERE source_kind = $1 AND source_id = $2 AND NOT removed`, [kind, id]))[0].list;
 
 /**
