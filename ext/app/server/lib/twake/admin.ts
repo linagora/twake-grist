@@ -6,8 +6,9 @@ import { GristServer } from "app/server/lib/GristServer";
 import { copyDocument } from "app/server/lib/twake/copies";
 import { EVENT_TYPES, EventType, makeEvent } from "app/server/lib/twake/events";
 import {
-  Change, changeMembers, grantById, grantEventOf, grantOf, GrantRow, grantsOf, inDrive, membersParam, membersReport,
-  ownRoleOf, poseGrant, removeGrant, teamMembersOf, teamPeople, throughTeams, writeMembers,
+  Change, changeMembers, grantById, grantEventOf, grantOf, GrantRow, grantsOf, grantsToReport, inDrive, keepReported,
+  listOf, membersParam, membersReport, ownRoleOf, poseGrant, removeGrant, teamMembersOf, teamPeople, throughTeams,
+  writeMembers,
 } from "app/server/lib/twake/grants";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
@@ -234,11 +235,8 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     return { kind: kind as string, id: id as string };
   };
 
-  const reportsOf = async (kind: string, id: string, change: Change | null) => {
-    if (!change) { return []; }
-    const grants = await grantsOf(db().connection.manager, { kind, id });
-    return Promise.all(grants.map((g) => membersReport(db(), g.doc_id, change)));
-  };
+  const reportsOf = (grants: GrantRow[], change: Change) =>
+    Promise.all(grants.map((g) => membersReport(db(), g.doc_id, change)));
 
   // The complete list of the members of the source of a grant, read at as_of; 409 when a newer one was given
   app.put("/twake/grants/:grantId/members/", ...admin, expressWrap(async (req, res) => {
@@ -253,15 +251,23 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   // The members of a source: the complete list (PUT, at as_of) or who joined and who left (POST, at at)
   app.put("/twake/grants/members/", ...admin, expressWrap(async (req, res) => {
     const { kind, id } = sourceParam(req.body);
-    const change = await db().connection.transaction((m) =>
-      writeMembers(db(), m, kind, id, membersParam(req.body?.members), asOfParam(req.body?.as_of)));
-    res.json({ documents: await reportsOf(kind, id, change) });
+    const asOf = asOfParam(req.body?.as_of);
+    const done = await db().connection.transaction(async (m) => {
+      const change = await writeMembers(db(), m, kind, id, membersParam(req.body?.members), asOf);
+      return change && { change, grants: await grantsToReport(m, kind, id, asOf) };
+    });
+    res.json({ documents: done ? await reportsOf(done.grants, done.change) : [] });
   }));
   app.post("/twake/grants/members/", ...admin, expressWrap(async (req, res) => {
     const { kind, id } = sourceParam(req.body);
-    const change = await db().connection.transaction((m) => changeMembers(db(), m, kind, id,
-      { add: membersParam(req.body?.add ?? []), remove: membersParam(req.body?.remove ?? []) }, asOfParam(req.body?.at)));
-    res.json({ documents: await reportsOf(kind, id, change) });
+    const change = await db().connection.transaction(async (m) => {
+      const before = await listOf(m, kind, id);
+      const done = await changeMembers(db(), m, kind, id,
+        { add: membersParam(req.body?.add ?? []), remove: membersParam(req.body?.remove ?? []) }, asOfParam(req.body?.at));
+      await keepReported(m, kind, id, before);
+      return done;
+    });
+    res.json({ documents: await reportsOf(await grantsOf(db().connection.manager, { kind, id }), change) });
   }));
 
   // Grist gives the accesses of the teams itself: there is nothing to recompute

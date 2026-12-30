@@ -150,7 +150,7 @@ export interface Change { emails: string[], removed: string[] }
  * removed; a row newer than `asOf` is a change made while the list was read.
  */
 export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: string, id: string, members: Member[],
-  asOf: Date): Promise<Change | null> {
+  asOf: Date): Promise<(Change & { newlyGone: string[] }) | null> {
   await sourceTeams(m, kind, id);
   const source = await m.query(
     `SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2 FOR UPDATE`, [kind, id]);
@@ -164,12 +164,18 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
         at = EXCLUDED.at WHERE twake_source_members.at <= EXCLUDED.at`,
     [kind, id, x.email.toLowerCase(), Boolean(x.read_only), asOf]);
   }
-  const gone: { email: string }[] = await m.query(`UPDATE twake_source_members SET removed = true, at = $3
-    WHERE source_kind = $1 AND source_id = $2 AND NOT removed AND at < $3 AND NOT (email = ANY($4))
-    RETURNING email`, [kind, id, asOf, [...listed]]).then((r: any) => Array.isArray(r[0]) ? r[0] : r);
+  const result = await m.query(`UPDATE twake_source_members SET removed = true, at = $3
+    WHERE source_kind = $1 AND source_id = $2 AND NOT removed AND at < $3 AND NOT (email = ANY($4)) RETURNING email`,
+  [kind, id, asOf, [...listed]]);
+  // Whatever a removal does once takes these: a list delivered again removes nobody
+  const newlyGone: { email: string }[] = Array.isArray(result[0]) ? result[0] : result;
+  // Read back, so that a list delivered again names the members it removed
+  const gone: { email: string }[] = await m.query(
+    `SELECT email FROM twake_source_members WHERE source_kind = $1 AND source_id = $2 AND removed AND at = $3`,
+    [kind, id, asOf]);
   await m.query(`UPDATE twake_sources SET members_as_of = $3 WHERE source_kind = $1 AND source_id = $2`, [kind, id, asOf]);
   await syncTeams(db, m, kind, id);
-  return { emails: [...listed], removed: gone.map((g) => g.email) };
+  return { emails: [...listed], removed: gone.map((g) => g.email), newlyGone: newlyGone.map((g) => g.email) };
 }
 
 /** Members added to or removed from a source at `at`: a member whose row is newer is left as she is. */
@@ -191,6 +197,30 @@ export async function changeMembers(db: HomeDBManager, m: EntityManager, kind: s
   for (const x of change.remove) { await write(x, true); }
   await syncTeams(db, m, kind, id);
   return { emails: change.add.map((x) => x.email.toLowerCase()), removed: change.remove.map((x) => x.email.toLowerCase()) };
+}
+
+/** The members of a source, as a grant keeps those it was last reported with */
+export const listOf = async (m: EntityManager, kind: string, id: string): Promise<string> => (await m.query(
+  `SELECT coalesce(json_agg(json_build_array(email, read_only) ORDER BY email)::text, '[]') AS list
+    FROM twake_source_members WHERE source_kind = $1 AND source_id = $2 AND NOT removed`, [kind, id]))[0].list;
+
+/**
+ * The grants of a source a full list read at `asOf` is reported on, as Docs does: those whose members are not the ones
+ * they were last reported with, a new grant included, and those this same list was reported on, as it is then
+ * delivered again. Within the transaction that wrote the members.
+ */
+export async function grantsToReport(m: EntityManager, kind: string, id: string, asOf: Date): Promise<GrantRow[]> {
+  const result = await m.query(`UPDATE twake_grants SET reported_members = $3, reported_at = $4
+    WHERE source_kind = $1 AND source_id = $2 AND (reported_members IS DISTINCT FROM $3 OR reported_at = $4)
+    RETURNING *`, [kind, id, await listOf(m, kind, id), asOf]);
+  // On Postgres, TypeORM gives an UPDATE as [rows, count]
+  return Array.isArray(result[0]) ? result[0] : result;
+}
+
+/** A member event is reported on every grant: those up to date with `before` still are after it */
+export async function keepReported(m: EntityManager, kind: string, id: string, before: string) {
+  await m.query(`UPDATE twake_grants SET reported_members = $4
+    WHERE source_kind = $1 AND source_id = $2 AND reported_members = $3`, [kind, id, before, await listOf(m, kind, id)]);
 }
 
 /** The people of a grant, by e-mail, with the role they hold on the document through it */
