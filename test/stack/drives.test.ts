@@ -1562,3 +1562,52 @@ test("the end of an organization drive closes the public links of its documents,
   await d.revoked(2);
   assert.ok(await reached(d.docs[1]));
 });
+
+test("a drive.restored on a live organization drive ends it", async () => {
+  const d = await orgDrive(`restored-live-${run}`);
+  await d.stated(5);
+  await d.restored(6);
+  assert.equal(await d.state(), "revoked");
+  await assertNobodyReaches(d.docs);
+});
+
+test("a drive.restored older than what is known of a live organization drive takes nothing off", async () => {
+  const d = await orgDrive(`restored-stale-${run}`);
+  await d.stated(5);
+  await d.restored(3);
+  assert.equal(await d.state(), "live");
+  assert.equal((await docOf(alice, d.docs[0]))?.access, "owners");
+  assert.equal((await docOf(bob, d.docs[1]))?.access, "owners");
+});
+
+/** A new organization drive on the root of `name`, which bob is not a member of */
+const orgSharedAgain = async (name: string, s: number) => {
+  const made = await admin("PUT", `/drives/${name}-again/`, {
+    instance: `https://${INSTANCE(ACME)}/`, organization_id: ACME, name, root_id: `${name}-root`, at: at(s),
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  await membersOfDrive(`${name}-again`, s, [ALICE]);
+  return made.body.workspace_id as number;
+};
+
+/** What the old drive of a root shared again still sends, after the new one has its workspace */
+const endLate = async (name: string, d: Awaited<ReturnType<typeof orgDrive>>) => {
+  await d.emptied(2);
+  await d.ended(2, true);
+  assert.deepEqual(await admin("POST", `/drives/${name}/restore`, { instance: `https://${INSTANCE(ACME)}/`, at: at(4) }),
+    { status: 410, body: { reason: "purged" } });
+};
+
+test("a root shared again before the removal of its old organization drive comes ends the old one only", async () => {
+  const name = `org-again-${run}`;
+  const d = await orgDrive(name);
+  assert.equal(await orgSharedAgain(name, 3), d.ws);
+  // The workspace goes on with the new drive: alice reads through it what she made, no longer as its maker
+  assert.equal((await docOf(alice, d.docs[0]))?.access, "editors");
+  assert.equal(await docOf(bob, d.docs[1]), null);
+  const doc = (await api(alice, "POST", `/api/workspaces/${d.ws}/docs`, { name })).body as string;
+  await endLate(name, d);
+  assert.equal((await docOf(alice, doc))?.access, "owners");
+  assert.equal((await docOf(alice, d.docs[0]))?.access, "editors");
+  assert.equal((await admin("GET", `/drives/${name}-again/`)).body.state, "live");
+});
