@@ -5,7 +5,7 @@ import { test } from "node:test";
 // The imports of Grist the module makes: nothing of them runs here
 const stub = "data:text/javascript,export const ApiError = 0, HomeDBManager = 0, EntityManager = 0, Person = 0, peopleByIds = 0,"
   + " ownerIdOf = 0, accessRemoval = 0, installationAccount = 0, authorIdOf = 0, bareInstance = 0, inTransaction = 0,"
-  + " OPTIONS = 0;";
+  + " OPTIONS = 0, lockEmailChanges = async () => {}, currentEmails = async () => new Map();";
 registerHooks({
   resolve: (specifier, context, next) => specifier.startsWith("app/") || specifier === "typeorm" ?
     { url: stub, shortCircuit: true } : next(specifier, context),

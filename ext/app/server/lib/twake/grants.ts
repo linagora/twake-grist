@@ -3,7 +3,9 @@ import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { accessRemoval } from "app/server/lib/twake/driveSteps";
 import { bareInstance } from "app/server/lib/twake/events";
 import { installationAccount } from "app/server/lib/twake/sites";
-import { authorIdOf, inTransaction, OPTIONS, ownerIdOf, Person, peopleByIds } from "app/server/lib/twake/store";
+import {
+  authorIdOf, currentEmails, inTransaction, lockEmailChanges, OPTIONS, ownerIdOf, Person, peopleByIds,
+} from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
 import { EntityManager } from "typeorm";
@@ -402,6 +404,13 @@ const rowsOf = async (m: EntityManager, source: Source): Promise<MemberRow[]> =>
 
 export interface Change { emails: string[], removed: string[] }
 
+/** The members at the e-mail each holds now: a list may still name a former one, which must not get an account */
+async function atCurrentEmails(m: EntityManager, members: Member[]): Promise<Member[]> {
+  await lockEmailChanges(m, true);
+  const current = await currentEmails(m, members.map((x) => x.email.toLowerCase()));
+  return members.map((x) => ({ ...x, email: current.get(x.email.toLowerCase()) ?? x.email }));
+}
+
 /** The rows of a former e-mail of a person, moved to her current one, and the teams of their sources tied again */
 export async function moveMemberRows(db: HomeDBManager, m: EntityManager, previous: string, current: string) {
   const rows: (MemberRow & Record<"source_kind" | "source_id", string>)[] = await m.query(
@@ -456,8 +465,9 @@ async function reportOf(m: EntityManager, kind: string, written: MemberRow[], go
  * removed; a row newer than `asOf` is a change made while the list was read.
  * `owner` is named with the empty list of an ended drive of a person.
  */
-export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: string, id: string, members: Member[],
+export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: string, id: string, told: Member[],
   asOf: Date, owner?: Member): Promise<(Change & { newlyGone: string[] }) | null> {
+  const members = await atCurrentEmails(m, told);
   await sourceTeams(m, kind, id);
   const source = await m.query(
     `SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2 FOR UPDATE`, [kind, id]);
@@ -511,7 +521,13 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
 
 /** Members added to or removed from a source at `at`: a member whose row is newer is left as she is. */
 export async function changeMembers(db: HomeDBManager, m: EntityManager, kind: string, id: string,
-  change: { add: Member[], remove: Member[] }, at: Date): Promise<Change> {
+  told: { add: Member[], remove: Member[] }, at: Date): Promise<Change> {
+  const add = await atCurrentEmails(m, told.add);
+  const adding = new Set(add.map((x) => x.email));
+  // The former e-mail a change takes back with the current one it adds is a person who changed e-mail: her row stays
+  const remove = (await atCurrentEmails(m, told.remove))
+    .filter((x, i) => !(adding.has(x.email) && x.email !== told.remove[i].email.toLowerCase()));
+  const change = { add, remove };
   await sourceTeams(m, kind, id);
   const source = await m.query(`SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2
     FOR UPDATE`, [kind, id]);

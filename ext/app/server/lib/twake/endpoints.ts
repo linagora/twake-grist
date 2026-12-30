@@ -51,19 +51,30 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
 
   // A person of the Workplace, made before she ever opens Grist, and known by her sub and instance after
   app.post("/twake-service/users/", ...admin, expressWrap(async (req, res) => {
-    const email = requiredString(req.body, "email");
+    const told = requiredString(req.body, "email");
     const sub = requiredString(req.body, "sub");
     // Dated by the event; without a date, at the epoch: she only joins a site that has no dated change about her
     const at = req.body.at === undefined ? new Date(0) : asOfParam(req.body.at);
-    const before = await db().getExistingUserByLogin(email);
-    const extra = {
-      ...before?.options?.ssoExtraInfo,
-      sub,
-      ...(typeof req.body.workplace_fqdn === "string" ? { workplaceFqdn: req.body.workplace_fqdn } : {}),
-      ...(typeof req.body.organization_id === "string" ? { organizationId: req.body.organization_id } : {}),
-    };
-    const name = typeof req.body.name === "string" && req.body.name ? req.body.name : before?.name || email;
-    const user = await db().getUserByLoginWithRetry(email, { profile: { email, name, extra } });
+    // A replay may name an e-mail she left: her account is at the current one
+    const { email, before, user, extra } = await db().connection.transaction(async (m) => {
+      await lockEmailChanges(m, true);
+      const current = (await currentEmails(m, [told.toLowerCase()])).get(told.toLowerCase())!;
+      const email = current === told.toLowerCase() ? told : current;
+      const before = await db().getExistingUserByLogin(email, m);
+      const known = before?.options?.ssoExtraInfo?.sub;
+      // The account of another person, as Docs answers: nothing is written
+      if (typeof known === "string" && known !== sub) { throw new ApiError("This e-mail belongs to another person", 409); }
+      const extra = {
+        ...before?.options?.ssoExtraInfo,
+        sub,
+        ...(typeof req.body.workplace_fqdn === "string" ? { workplaceFqdn: req.body.workplace_fqdn } : {}),
+        ...(typeof req.body.organization_id === "string" ? { organizationId: req.body.organization_id } : {}),
+      };
+      const name = typeof req.body.name === "string" && req.body.name ? req.body.name : before?.name || email;
+      // Inside the transaction a concurrent creation fails this call, that the side service plays again
+      const user = await db().getUserByLogin(email, { manager: m, profile: { email, name, extra } });
+      return { email, before, user, extra };
+    });
     // A member of an organization joins its site, if it was made before her
     if (extra.organizationId) { await joinSite(db(), extra.organizationId, email, at); }
     // A drive may name her by her instance alone: the teams get her now that she is known on it

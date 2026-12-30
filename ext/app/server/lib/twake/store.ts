@@ -282,10 +282,12 @@ export async function userIdOf(db: HomeDBManager, key: string): Promise<number |
 
 /**
  * The author of a gesture made in Drive: the person of that instance, and with
- * that e-mail when one is given. An e-mail alone never names her: two
- * instances may share it.
+ * that e-mail when one is given. An e-mail alone never names her: the instance
+ * is the key, the e-mail only confirms it.
  */
-export async function authorIdOf(db: HomeDBManager, instance: string, email?: string): Promise<number | null> {
+export async function authorIdOf(db: HomeDBManager, instance: string, told?: string): Promise<number | null> {
+  // The event may name an e-mail she left
+  const email = told ? (await currentEmails(db.connection.manager, [told.toLowerCase()])).get(told.toLowerCase()) : null;
   const rows: { id: number }[] = await db.connection.query(
     `SELECT u.id FROM users u JOIN logins l ON l.user_id = u.id
       WHERE lower(${OPTIONS} -> 'ssoExtraInfo' ->> 'workplaceFqdn') = lower($1)
