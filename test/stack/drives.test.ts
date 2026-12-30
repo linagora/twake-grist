@@ -1542,12 +1542,14 @@ test("the kind of an organization drive that arrives after its removal takes its
   await assertNobodyReaches([doc]);
 });
 
+/** Opens the public link of a document */
+const open = async (doc: string, by = bob) => assert.equal((await api(by, "PATCH", `/api/docs/${doc}/access`,
+  { delta: { users: { "everyone@getgrist.com": "editors" } } })).status, 200);
+/** Whether someone without an account reaches a document */
+const reached = async (doc: string) =>
+  (await new Browser().request(`${GRIST}/o/${domain}/api/docs/${doc}`, { headers: asGrist })).status === 200;
+
 test("the end of an organization drive closes the public links of its documents, for good", async () => {
-  const anyone = new Browser();
-  const open = async (doc: string) => assert.equal((await api(bob, "PATCH", `/api/docs/${doc}/access`,
-    { delta: { users: { "everyone@getgrist.com": "editors" } } })).status, 200);
-  const reached = async (doc: string) =>
-    (await anyone.request(`${GRIST}/o/${domain}/api/docs/${doc}`, { headers: asGrist })).status === 200;
   for (const end of ["revoked", "trashed"] as const) {
     const d = await orgDrive(`ended-public-${end}-${run}`);
     await open(d.docs[1]);
@@ -1624,4 +1626,39 @@ test("a drive that gets no workspace is recorded with its kind", async () => {
     assert.equal((await state(`${name}-earlier`, 0, orgDrive)).body.workspace_id, null);
     assert.equal(await kindOf(`${name}-earlier`), kind, label);
   }
+});
+
+test("a drive.restored closes the public links of a live organization drive only when it is newer", async () => {
+  for (const [s, stays] of [[3, true], [6, false]] as const) {
+    const d = await orgDrive(`restored-link-${s}-${run}`);
+    await open(d.docs[1]);
+    assert.ok(await reached(d.docs[1]));
+    await d.stated(5);
+    await d.restored(s);
+    assert.equal(await reached(d.docs[1]), stays, `restored at ${s}`);
+  }
+});
+
+test("a root shared again closes the public links of the old organization drive, not those of the new one", async () => {
+  const name = `org-again-link-${run}`;
+  const d = await orgDrive(name);
+  await open(d.docs[1]);
+  assert.equal(await orgSharedAgain(name, 3), d.ws);
+  assert.equal(await reached(d.docs[1]), false);
+  const doc = (await api(alice, "POST", `/api/workspaces/${d.ws}/docs`, { name })).body as string;
+  await open(doc, alice);
+  await endLate(name, d);
+  assert.ok(await reached(doc));
+});
+
+test("a drive keeps its public links when an earlier one on its root is told after it", async () => {
+  const name = `newer-link-${run}`;
+  const d = await orgDrive(name);
+  await open(d.docs[1]);
+  const told = await admin("PUT", `/drives/${name}-earlier/`, {
+    instance: `https://${INSTANCE(ACME)}/`, organization_id: ACME, name, root_id: `${name}-root`, at: at(0),
+  });
+  assert.equal(told.body.workspace_id, null);
+  await tellItAll(`${name}-earlier`, ACME);
+  assert.ok(await reached(d.docs[1]));
 });
