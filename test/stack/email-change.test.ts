@@ -282,3 +282,63 @@ test("her own user.created played again after her change is taken, whatever the 
   // Without an instance nothing says it is her
   assert.equal((await admin("POST", "/users/", { email: old, sub: `oli-${RUN}` })).status, 409);
 });
+
+test("a session opened before the change stays hers, at the new e-mail", async () => {
+  const gina = new Browser();
+  await gina.login(`${GRIST}/`, "gina");
+  // No redirect followed: the SSO would sign her in again
+  const active = async () => (await (await gina.request(`${GRIST}/api/session/access/active`)).json()).user;
+  const { id, email: old } = await active();
+  const now = `gina.new-${RUN}@grist-drive.test`;
+  assert.equal((await change(old, now, new Date().toISOString())).status, 200);
+  try {
+    const user = await active();
+    assert.deepEqual([user.id, user.email], [id, now]);
+    assert.equal(logins(old), 0);
+  } finally {
+    // The other suites sign her in
+    await change(now, old, new Date().toISOString());
+  }
+});
+
+const inContainer = (command: string | undefined, service: string, args: string[]) => {
+  const [bin, ...rest] = (command ?? `docker compose -f stack/compose.yml exec -T ${service}`).split(" ");
+  return execFileSync(bin, [...rest, ...args], { encoding: "utf8" });
+};
+const inSessionStore = (sql: string) => inContainer(process.env.GRIST_EXEC, "grist", ["node", "-e",
+  `const { Database } = require("/grist/node_modules/@gristlabs/sqlite3");
+  new Database(process.env.GRIST_INST_DIR + "/grist-sessions.db").run(${JSON.stringify(sql)}, (e) => { if (e) throw e; });`]);
+// The e-mail the SSO gives at the next sign-in
+const setSsoMail = (uid: string, email: string) => inContainer(process.env.LDAP_EXEC, "openldap", ["sh", "-c",
+  `BASE="dc=$(echo "$LDAP_DOMAIN" | sed 's/\\./,dc=/g')"
+  auth() { "$@" -x -H ldap://localhost -D "cn=admin,$BASE" -w "$LDAP_ADMIN_PASSWORD"; }
+  DN=$(auth ldapsearch -LLL -o ldif-wrap=no -b "$BASE" uid=${uid} dn | sed -n 's/^dn: //p')
+  printf 'dn: %s\\nchangetype: modify\\nreplace: mail\\nmail: ${email}\\n' "$DN" | auth ldapmodify`]);
+
+test("sessions that cannot be renamed do not undo the change", async (t) => {
+  const gina = new Browser();
+  await gina.login(`${GRIST}/`, "gina");
+  const { id, email: old } = (await (await gina.request(`${GRIST}/api/session/access/active`)).json()).user;
+  const doc = (await createFromDrive(gina, "gina", `unrenamed-${RUN}`)).body!.id;
+  const now = `gina.other-${RUN}@grist-drive.test`;
+  inSessionStore("CREATE TRIGGER twake_test BEFORE UPDATE OF sess ON sessions BEGIN SELECT RAISE(ABORT, 'no'); END");
+  try {
+    await t.test("the change answers 200 and the account is at the new e-mail", async () => {
+      const res = await change(old, now, new Date().toISOString());
+      assert.deepEqual([res.status, res.body], [200, { changed: true }]);
+      assert.deepEqual([logins(old), logins(now)], [0, 1]);
+    });
+    await t.test("she signs in again at the new e-mail and has her account and her document", async () => {
+      setSsoMail("gina", now);
+      const again = new Browser();
+      await again.login(`${GRIST}/`, "gina");
+      const user = (await (await again.request(`${GRIST}/api/session/access/active`)).json()).user;
+      assert.deepEqual([user.id, user.email], [id, now]);
+      assert.equal((await again.request(`${GRIST}/api/docs/${doc}`)).status, 200);
+    });
+  } finally {
+    inSessionStore("DROP TRIGGER twake_test");
+    setSsoMail("gina", old);
+    await change(now, old, new Date().toISOString());
+  }
+});

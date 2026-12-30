@@ -59,3 +59,4 @@ All of it relies on the test ids of Grist 1.7.23: check them on each upgrade.
 - `npm run test:unit`
 - `npm run test:stack`: against a running stack of Grist with a Workplace, named by the environment (`STACK_ENV`, `GRIST_URL`, `AUTH_URL`, `INSTANCE_SUFFIX`, `RABBIT_API`, `GRIST_PSQL`, see `test/stack/helpers.ts`).
 - `cd front && npx vitest run`
+- `test/image/`: run by the CI inside the built image, for what the extension reads of grist-core without an interface.

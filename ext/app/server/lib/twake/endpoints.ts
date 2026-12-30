@@ -7,6 +7,7 @@ import { addBrowserEndpoints } from "app/server/lib/twake/browser";
 import { addDriveEndpoints } from "app/server/lib/twake/drives";
 import { bareInstance } from "app/server/lib/twake/events";
 import { moveMemberRows, syncInstance } from "app/server/lib/twake/grants";
+import { renameInSessions } from "app/server/lib/twake/openSessions";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { addSiteEndpoints, joinSite } from "app/server/lib/twake/sites";
 import { asOfParam, currentEmails, lockEmailChanges, recordEmailChange } from "app/server/lib/twake/store";
@@ -98,9 +99,9 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
     const email = requiredString(req.body, "email").toLowerCase();
     const at = asOfParam(req.body.as_of);
     if (previous === email) { return res.json({ changed: false }); }
-    const changed = await db().connection.transaction(async (m) => {
+    const moved = await db().connection.transaction(async (m) => {
       await lockEmailChanges(m);
-      if (!await recordEmailChange(m, previous, email, at)) { return false; }
+      if (!await recordEmailChange(m, previous, email, at)) { return null; }
       const current = (await currentEmails(m, [email])).get(email)!;
       const before = await db().getExistingUserByLogin(previous, m);
       const after = await db().getExistingUserByLogin(current, m);
@@ -111,9 +112,17 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
         await m.query(`UPDATE users SET name = $2 WHERE id = $1`, [before.id, before.name]);
       }
       await moveMemberRows(db(), m, previous, current);
-      return true;
+      return current;
     });
-    res.json({ changed });
+    if (moved) {
+      // After the commit: a session store that fails does not undo the change, she signs in again. The error of an
+      // unreadable session quotes it, so it is not logged
+      await renameInSessions(gristServer.getSessions(), previous, moved).catch((err) => {
+        const why = err instanceof SyntaxError ? "a session is not readable" : err.message;
+        log.warn(`twake: the sessions keep the former e-mail after a change: ${why}`);
+      });
+    }
+    res.json({ changed: !!moved });
   }));
 
   // The members of a large organization are written in one call
