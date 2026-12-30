@@ -247,12 +247,18 @@ async function leaveDriveDocs(db: HomeDBManager, m: EntityManager, kind: string,
  * them; in a team site, its workspace too.
  */
 async function keepOwnerDocs(db: HomeDBManager, m: EntityManager, id: string, email: string) {
-  const drive: { workspace_id: number | null }[] = await m.query(
-    `SELECT workspace_id FROM twake_drives WHERE sharing_id = $1`, [id]);
+  const drive: {
+    workspace_id: number | null, owner_email: string | null, owner_instance: string | null, state: string,
+  }[] = await m.query(
+    `SELECT workspace_id, owner_email, owner_instance, state FROM twake_drives WHERE sharing_id = $1`, [id]);
   const workspaceId = drive[0]?.workspace_id;
   if (workspaceId && (await siteOwnerOf(db, workspaceId))?.owner_id === null) {
     const actor = { userId: (await installationAccount(db)).id };
     db.unwrapQueryResult(await db.updateWorkspacePermissions(actor, workspaceId, { users: { [email]: "owners" } }));
+    // drive.removed could not do it with nobody to name her
+    if (drive[0].state !== "live" && !(await driveOwnerEmail(db, drive[0]))) {
+      await removeDocAccesses(db, m, workspaceId, email, null);
+    }
   }
   const grants: GrantRow[] = await m.query(
     `SELECT * FROM twake_grants WHERE source_kind = 'shared_drive' AND source_id = $1`, [id]);
@@ -293,6 +299,13 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
         at = EXCLUDED.at WHERE twake_source_members.at <= EXCLUDED.at`,
     [kind, id, x.email.toLowerCase(), Boolean(x.read_only), asOf]);
   }
+  const ending = kind === "shared_drive" && !listed.size && owner && !(await isOrganizationDrive(m, id)) ?
+    owner.email.toLowerCase() : undefined;
+  if (ending) {
+    // An owner no list named leaves by this one all the same, so that a later one finds her gone
+    await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, read_only, removed, at)
+      VALUES ($1, $2, $3, false, false, $4) ON CONFLICT DO NOTHING`, [kind, id, ending, new Date(0)]);
+  }
   const result = await m.query(`UPDATE twake_source_members SET removed = true, at = $3
     WHERE source_kind = $1 AND source_id = $2 AND NOT removed AND at < $3 AND NOT (email = ANY($4)) RETURNING email`,
   [kind, id, asOf, [...listed]]);
@@ -305,8 +318,7 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
   await m.query(`UPDATE twake_sources SET members_as_of = $3 WHERE source_kind = $1 AND source_id = $2`, [kind, id, asOf]);
   await syncTeams(db, m, kind, id);
   // Once: by the list that takes her off, so that a later one gives back nothing she lost since
-  const endedOwner = kind === "shared_drive" && !listed.size && owner && !(await isOrganizationDrive(m, id)) ?
-    newlyGone.map(g => g.email).find(email => email === owner.email.toLowerCase()) : undefined;
+  const endedOwner = newlyGone.map(g => g.email).find(email => email === ending);
   await leaveDriveDocs(db, m, kind, id, newlyGone.map((g) => g.email), !listed.size, endedOwner);
   if (endedOwner) { await keepOwnerDocs(db, m, id, endedOwner); }
   return { emails: [...listed], removed: gone.map((g) => g.email), newlyGone: newlyGone.map((g) => g.email) };
