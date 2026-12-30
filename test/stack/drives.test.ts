@@ -824,3 +824,25 @@ test("a root trashed, restored and shared again before the restoration comes lea
   await restore(name, 3);
   await assertKeptByAlice(shared);
 });
+
+test("a document its creator cannot have back enters the drive it moved to, and outlives the drive it left", async () => {
+  const from = `left-behind-${run}`;
+  const to = `${from}-to`;
+  const fromId = (await drive(from, 1)).body.workspace_id;
+  await membersOfDrive(from, 1, [ALICE, BOB]);
+  const toId = (await drive(to, 1)).body.workspace_id;
+  await membersOfDrive(to, 1, [ALICE, ERIN]);
+  const doc = (await api(bob, "POST", `/api/workspaces/${fromId}/docs`, { name: from })).body;
+  const pointer = (await events.events((e) => e.data?.id === doc)).find((e) => e.data?.id === doc)!.data.placement;
+  assert.equal((await landed({ id: doc, proof: pointer.proof }, from)).status, 201);
+  await membersOfDrive(from, 2, [ALICE]);
+  assert.equal((await admin("POST", `/documents/${doc}/gestures/apply/`, {
+    field: "move", as_of: at(20), left: from, arrived: { source_id: to, owner_instance: INSTANCE("alice") },
+  })).status, 200);
+  assert.deepEqual((await remove(from, 21, true)).body, { state: "destroyed" });
+  const erin = new Browser();
+  await erin.login(`${GRIST}/o/docs/`, "erin");
+  assert.equal((await docOf(erin, doc))?.workspace.id, toId);
+  assert.equal((await docOf(alice, doc))?.workspace.id, toId);
+  assert.equal(await docOf(bob, doc), null);
+});

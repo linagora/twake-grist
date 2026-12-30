@@ -371,7 +371,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       // Out of the drive, out of its workspace, which the members of the drive reach: before the grant goes, so that a
       // failure keeps the move to be tried again
       if (left && left !== arrived?.source_id) {
-        await leaveDriveWorkspace(db(), m, docId, (sharingId) => sharingId === left);
+        await leaveDriveWorkspace(db(), m, docId, (sharingId) => sharingId === left, arrived?.source_id);
       }
       let posed: GrantRow | null = null;
       let taken: GrantRow | null = null;

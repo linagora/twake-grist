@@ -267,9 +267,10 @@ export async function driveWorkspaceOf(db: HomeDBManager, placement: Placement, 
  * yet) leaves it where it is: the grant of the drive gives it to the members all the same. The caller holds the lock of
  * the document; the lock of the drive keeps a revocation from sweeping the workspace before the document is in it.
  * shortcut: a creator who no longer writes to the drive leaves it pending, though another owner could move it.
+ * `byActor` moves it as the actor of that workspace instead, for a document its creator can no longer move.
  */
 export async function moveIntoDrive(
-  db: HomeDBManager, m: EntityManager, docId: string, sharingId: string,
+  db: HomeDBManager, m: EntityManager, docId: string, sharingId: string, byActor = false,
 ): Promise<boolean> {
   await lockedDrive(m, sharingId);
   const rows: { workspace_id: number, doc_ws: number, created_by: number }[] = await m.query(
@@ -279,7 +280,8 @@ export async function moveIntoDrive(
   const row = rows[0];
   if (!row || row.workspace_id === row.doc_ws) { return false; }
   try {
-    db.unwrapQueryResult(await db.moveDoc({ urlId: docId, userId: row.created_by }, row.workspace_id));
+    const userId = byActor ? (await actorOf(db, row.workspace_id))! : row.created_by;
+    db.unwrapQueryResult(await db.moveDoc({ urlId: docId, userId }, row.workspace_id));
     return true;
   } catch (err) {
     log.warn(`twake: ${docId} not moved to the workspace of drive ${sharingId}: ${(err as Error).message}`);
@@ -323,11 +325,14 @@ export async function settlePendingMove(m: EntityManager, docId: string, sharing
 /**
  * Takes a document out of the workspace of a drive it is not in: moved out of the drive, or its pointer landed
  * elsewhere than the drive it was asked from. It goes to the personal site of its creator, moved by her. A move Grist
- * refuses (she lost the document, or has no site) leaves it there, inheriting nothing from the workspace: it belongs
- * to its direct owners, and Grist makes the one who cuts it one of them, the owner of the workspace when it had none.
+ * refuses (she lost the document, or has no site) takes it to the workspace of the drive it `arrived` in; without one
+ * it stays there, inheriting nothing from the workspace: it belongs to its direct owners, and Grist makes the one who
+ * cuts it one of them, the owner of the workspace when it had none.
+ * shortcut: a drive entered that has no live workspace yet, or one in another site, does not take it, and nothing tries
+ * again later.
  */
 export async function leaveDriveWorkspace(
-  db: HomeDBManager, m: EntityManager, docId: string, left: (sharingId: string) => boolean,
+  db: HomeDBManager, m: EntityManager, docId: string, left: (sharingId: string) => boolean, arrived?: string,
 ) {
   const rows: { sharing_id: string, created_by: number }[] = await db.connection.query(
     `SELECT d.sharing_id, x.created_by FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id
@@ -338,10 +343,12 @@ export async function leaveDriveWorkspace(
     const home = await documentHomeOf(db, row.created_by);
     db.unwrapQueryResult(await db.moveDoc({ urlId: docId, userId: row.created_by }, home));
   } catch (err) {
-    log.warn(`twake: ${docId} left drive ${row.sharing_id} and stays in its workspace, cut from it: ${(err as Error).message}`);
-    const ownerId = await ownerIdOf(db, docId);
-    db.unwrapQueryResult(await db.updateDocPermissions({ urlId: docId, userId: ownerId! },
-      { maxInheritedRole: null }));
+    log.warn(`twake: ${docId} left drive ${row.sharing_id}, its creator cannot have it back: ${(err as Error).message}`);
+    if (!arrived || !await moveIntoDrive(db, m, docId, arrived, true)) {
+      const ownerId = await ownerIdOf(db, docId);
+      db.unwrapQueryResult(await db.updateDocPermissions({ urlId: docId, userId: ownerId! },
+        { maxInheritedRole: null }));
+    }
   }
   await relinkGrants(m, docId);
 }
