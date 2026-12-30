@@ -240,11 +240,15 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 
 ## 2026-12-30, [Architecture] How Grist knows a drive of an organization, and applies its end
 
-- Decision: Grist records the kind of a drive (`twake_drives.of_organization`). The `org_drive` the stack gives in the state of a drive (linagora/cozy-stack#5773) wins, at any time. Without it, the kind is derived when the drive is made, with the test the stack makes (of an organization when the slug of the owner instance is the id of the organization). An `org_drive` that is not a boolean is refused (400). The accesses of an organization drive are taken off at the first message of its end, whichever of `drive.removed`, the empty list of members or the trash of its folder arrives first. Its workspace, restored from the trash, has no member; destroyed, it is deleted.
+- Decision: Grist records the kind of a drive (`twake_drives.of_organization`). The `org_drive` the stack gives in the state of a drive (linagora/cozy-stack#5773) wins, at any time. Without it, the kind is derived when the drive is made, with the test the stack makes (of an organization when the slug of the owner instance is the id of the organization). A drive that gets no workspace is recorded with its kind the same way. An `org_drive` that is not a boolean is refused (400). The accesses of an organization drive are taken off at the first message of its end, whichever of `drive.removed`, the empty list of members or the trash of its folder arrives first. A restoration received on a drive still live, and a root shared again before the removal of its old drive, are read as ends of that drive too. Its workspace, restored from the trash, has no member; destroyed, it is deleted.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: no member owns the drive of an organization, and the messages of its end come in any order. Its workspace goes to the trash of Grist because Grist follows Drive, where the folder of a deleted drive goes to the trash.
 - Scope: a drive of a person is under the decision of 2026-12-26. The column is added at start. To go back, deploy the previous code, which ignores it, then `ALTER TABLE twake_drives DROP COLUMN IF EXISTS of_organization`.
+- Terms: an organization drive is one recorded `of_organization`. It is not the same as a site without owner (a team site), where the workspace of a drive of a person may be too. "In an organization", about the documents left behind, means a team site: the account of the installation cuts the document of a drive of a person there as well, which changes nobody's access.
+- Supersedes, for an organization drive: "goes back to the owner alone" of "A drive whose removal is late stops when Grist learns of it". There is no owner, so the workspace goes back to nobody.
 - Limit: the workspace goes to the trash of Grist on `drive.removed` only. When that message is lost, the accesses are still taken off by the empty member list, and the workspace stays out of the trash.
+- Limit: `of_organization` is null for the drives recorded before the column, until an `org_drive` fills it, and for a removal received before any workspace.
+- Limit: on a root shared again, the documents that come with the workspace lose the direct accesses of their creators: the first drive is over, so its documents go back to its owner, or to nobody for an organization drive.
 
 ## 2026-12-30, [Architecture] The end of a drive of a person leaves its owner an access of her own
 
@@ -265,11 +269,18 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decision: a removal that says `org_drive` for a drive already revoked or in the trash takes its accesses off again, as for a drive of an organization, the workspace of a recorded `owner_email` included.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: a drive made without its kind may have been treated as one of a person at its removal.
-- Scope: `POST /twake-service/drives/:sharing_id/remove`.
+- Scope: `POST /twake-service/drives/:sharing_id/remove`. A restoration reads no `org_drive`: it applies the kind recorded.
 
 ## 2026-12-30, [Product] The public links of an organization drive end with it
 
-- Decision: when a drive of an organization ends, the public links of the documents of its workspace are closed. A restoration from the trash does not reopen them.
+- Decision: when a drive of an organization ends, the public links of its Grist documents are closed.
+- Decided by: Crash-- (CTO), 2026-12-30.
+- Scope: organization drives, Grist documents only.
+
+## 2026-12-30, [Architecture] How the public links of an organization drive are closed
+
+- Decision: applying "The public links of an organization drive end with it", the links of the documents of the workspace of the drive are closed by `drive.removed`, and by the two other ends read in "How Grist knows a drive of an organization, and applies its end": a restoration received on a drive still live, and a root shared again. A restoration from the trash does not reopen them.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: the drive has no owner and no member left to manage them.
-- Scope: the documents of the workspace of the drive. A document that only has the grant of the drive, and lives elsewhere, is not concerned, nor is a drive of a person.
+- Limit: a document that only has the grant of the drive, and lives elsewhere, is not concerned. A drive whose kind is not known is treated as a drive of a person.
+- Limit: the empty list of members leaves the links, as a drive still shared whose members all left sends one too. At the end of a drive the revocation closes them: the side service tries it again when Grist fails, then at its nightly pass for a drive whose documents have pointers.
