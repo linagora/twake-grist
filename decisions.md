@@ -284,3 +284,19 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Why: the drive has no owner and no member left to manage them.
 - Limit: a document that only has the grant of the drive, and lives elsewhere, is not concerned. A drive whose kind is not known is treated as a drive of a person.
 - Limit: the empty list of members leaves the links, as a drive still shared whose members all left sends one too. At the end of a drive the revocation closes them: the side service tries it again when Grist fails, then at its nightly pass for a drive whose documents have pointers.
+
+## 2026-12-30, [Product] The forms of an organization drive end with it
+
+- Decision: when a drive of an organization ends, the published forms of its Grist documents are unpublished, on the same documents as its public links.
+- Decided by: Crash-- (CTO), 2026-12-30.
+- Scope: organization drives, Grist documents only.
+
+## 2026-12-30, [Architecture] How the forms of an organization drive are unpublished
+
+- Decision: applying "The forms of an organization drive end with it", each form is unpublished in its document, as Unpublish does it in Grist: the share and the form stay, and whoever may edit the document can publish it again. The documents are the ones the closing of the public links reads, those in the trash of Grist too, found by the shares Grist keeps in its home database. They are queued in the transaction of the end, under the drive that ends, then opened one at a time once it is committed, by the server, with no transaction held while one opens. A document that fails does not stop the others. On a removal, an ended state or a restoration, the answer is then a 503: the side service sends the event again, and the replay only does the documents left. A root shared again makes its new drive whatever the forms of the old one do: the new drive gets its usual answer, and what is left waits for the next end the old drive is told, its removal or its ended state, which the night pass asks the stack for again while the old drive has a grant; otherwise they stay published. A restoration from the trash does not publish them again.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: the published state lives in the document; taking off the share in the home database alone would be put back by Grist at the next opening of the document.
+- Cost: one opening of each document of the drive with a published form, under a second for a small document, which then stays loaded 30 s. The side service waits 30 s per call: a drive with many such documents may take several deliveries of its end, each one going on from where the last stopped.
+- Limit: a document deleted since its end is not opened, as opening it would make an empty one.
+- Limit: a document that never opens keeps its form published, and the event of the end goes to the dead letter queue after its tries.
+- Limit: on a root shared again, a form left for the old drive and published again since in the new one is unpublished when the old drive's next end comes.

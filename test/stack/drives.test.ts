@@ -1565,6 +1565,68 @@ test("the end of an organization drive closes the public links of its documents,
   assert.ok(await reached(d.docs[1]));
 });
 
+/** A form published by bob on a document, as Publish in Grist makes it: what its link shows, and an answer sent by it */
+const publishForm = async (doc: string, by = bob) => {
+  const apply = async (actions: unknown[]) => {
+    const done = await api(by, "POST", `/api/docs/${doc}/apply`, actions);
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    return done.body.retValues;
+  };
+  const [table] = await apply([["AddTable", "Answers", [{ id: "Q" }]]]);
+  const [form] = await apply([["CreateViewSection", table.id, 0, "form", null, null]]);
+  const [share] = await apply([["AddRecord", "_grist_Shares", null, { linkId: `form-${doc}`, options: '{"publish": true}' }]]);
+  const page = (await api(by, "GET", `/api/docs/${doc}/tables/_grist_Pages/records`)).body.records
+    .find((p: any) => p.fields.viewRef === form.viewRef).id;
+  await apply([["UpdateRecord", "_grist_Pages", page, { shareRef: share }],
+    ["UpdateRecord", "_grist_Views_section", form.sectionRef, { shareOptions: '{"publish": true, "form": true}' }]]);
+  const session = database();
+  const [key] = await session.run(`SELECT key FROM shares WHERE doc_id = '${doc}' AND link_id = 'form-${doc}'`);
+  session.close();
+  const byLink = (path: string, init?: RequestInit) => new Browser().request(`${GRIST}/o/${domain}/api/docs/s.${key}${path}`,
+    { headers: asGrist, ...init });
+  return {
+    // As Grist keeps it in its home database, from the document: what a document out of reach still says
+    published: async () => {
+      const db = database();
+      const [options] = await db.run(`SELECT options FROM shares WHERE key = '${key}'`);
+      db.close();
+      return Boolean(JSON.parse(options).publish);
+    },
+    shown: async () => (await byLink(`/forms/${form.sectionRef}`)).status,
+    answered: async () => (await byLink("/tables/Answers/records",
+      { method: "POST", body: JSON.stringify({ records: [{ fields: { Q: "oui" } }] }) })).status,
+  };
+};
+
+test("the end of an organization drive unpublishes the forms of its documents, those in the trash too", async () => {
+  for (const end of ["revoked", "trashed"] as const) {
+    const d = await orgDrive(`ended-form-${end}-${run}`);
+    const form = await publishForm(d.docs[1]);
+    assert.deepEqual([await form.shown(), await form.answered()], [200, 200], end);
+    // A document in the trash of Grist would come back with its form
+    const binned = await publishForm(d.docs[0], alice);
+    assert.equal((await api(alice, "POST", `/api/docs/${d.docs[0]}/remove`)).status, 200);
+    assert.ok(await binned.published());
+    await d[end](2);
+    if (end === "trashed") { await d.restored(3); }
+    assert.notEqual(await form.shown(), 200, end);
+    assert.notEqual(await form.answered(), 200, end);
+    assert.equal(await binned.published(), false, end);
+  }
+  // The form of a drive of a person is the choice of whoever made it
+  const d = await orgDrive(`person-form-${run}`, "alice");
+  const form = await publishForm(d.docs[1]);
+  await d.revoked(2);
+  assert.deepEqual([await form.shown(), await form.answered()], [200, 200]);
+});
+
+test("a live organization drive whose list becomes empty keeps its forms published", async () => {
+  const d = await orgDrive(`emptied-form-${run}`);
+  const form = await publishForm(d.docs[1]);
+  await d.emptied(2);
+  assert.equal(await form.shown(), 200);
+});
+
 test("a drive.restored on a live organization drive ends it", async () => {
   const d = await orgDrive(`restored-live-${run}`);
   await d.stated(5);
@@ -1649,6 +1711,28 @@ test("a root shared again closes the public links of the old organization drive,
   await open(doc, alice);
   await endLate(name, d);
   assert.ok(await reached(doc));
+});
+
+test("a root shared again unpublishes the forms of the old organization drive, and its new drive is made", async () => {
+  const name = `org-again-form-${run}`;
+  const d = await orgDrive(name);
+  const form = await publishForm(d.docs[1]);
+  assert.equal(await orgSharedAgain(name, 3), d.ws);
+  assert.notEqual(await form.shown(), 200);
+});
+
+test("a form the new drive could not unpublish for the old one is done by the next end the old one is told", async () => {
+  const name = `org-again-left-${run}`;
+  const d = await orgDrive(name);
+  assert.equal(await orgSharedAgain(name, 3), d.ws);
+  // Published since in the workspace, and queued for the old drive as a failed try leaves it
+  const doc = (await api(alice, "POST", `/api/workspaces/${d.ws}/docs`, { name })).body as string;
+  const form = await publishForm(doc, alice);
+  const db = database();
+  await db.run(`INSERT INTO twake_forms_to_close (sharing_id, doc_id) VALUES ('${name}', '${doc}')`);
+  db.close();
+  await d.ended(2, true);
+  assert.notEqual(await form.shown(), 200);
 });
 
 test("a drive keeps its public links when an earlier one on its root is told after it", async () => {
