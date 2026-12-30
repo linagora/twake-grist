@@ -265,3 +265,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: a drive made without its kind may have been treated as one of a person at its removal.
 - Scope: `POST /twake-service/drives/:sharing_id/remove`.
+
+## 2026-12-30, [Product] The public links of an organization drive end with it
+
+- Decision: when a drive of an organization ends, the public links of the documents of its workspace are closed. A restoration from the trash does not reopen them.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: the drive has no owner and no member left to manage them.
+- Scope: the documents of the workspace of the drive. A document that only has the grant of the drive, and lives elsewhere, is not concerned, nor is a drive of a person.

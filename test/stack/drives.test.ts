@@ -1541,3 +1541,24 @@ test("the kind of an organization drive that arrives after its removal takes its
     { instance: `https://${INSTANCE("alice")}/`, at: at(3), reason: "revoked", org_drive: true })).status, 200);
   await assertNobodyReaches([doc]);
 });
+
+test("the end of an organization drive closes the public links of its documents, for good", async () => {
+  const anyone = new Browser();
+  const open = async (doc: string) => assert.equal((await api(bob, "PATCH", `/api/docs/${doc}/access`,
+    { delta: { users: { "everyone@getgrist.com": "editors" } } })).status, 200);
+  const reached = async (doc: string) =>
+    (await anyone.request(`${GRIST}/o/${domain}/api/docs/${doc}`, { headers: asGrist })).status === 200;
+  for (const end of ["revoked", "trashed"] as const) {
+    const d = await orgDrive(`ended-public-${end}-${run}`);
+    await open(d.docs[1]);
+    assert.ok(await reached(d.docs[1]));
+    await d[end](2);
+    if (end === "trashed") { await d.restored(3); }
+    assert.equal(await reached(d.docs[1]), false, end);
+  }
+  // The link of a drive of a person is the choice of whoever made it
+  const d = await orgDrive(`person-public-${run}`, "alice");
+  await open(d.docs[1]);
+  await d.revoked(2);
+  assert.ok(await reached(d.docs[1]));
+});
