@@ -31,9 +31,17 @@ interface DriveRow {
   owner_instance: string | null;
   root_id: string | null;
   owner_email: string | null;
+  of_organization: boolean | null;
   state: DriveState;
   at: Date;
 }
+
+/**
+ * As the stack tests it (`IsOrganizationInstance`): the slug of an organization instance is the id of the organization.
+ * shortcut: derived because no event says it, until the stack names the kind of the drive in its drive events.
+ */
+const isOrganizationInstance = (instance: string, organizationId: string) =>
+  instance.includes(".") && instance.split(".")[0] === organizationId;
 
 /** One writer per drive: two deliveries of its creation must not make two workspaces */
 async function lockedDrive(m: EntityManager, sharingId: string): Promise<DriveRow | null> {
@@ -43,11 +51,13 @@ async function lockedDrive(m: EntityManager, sharingId: string): Promise<DriveRo
 }
 
 async function saveDrive(m: EntityManager, row: DriveRow) {
-  await m.query(`INSERT INTO twake_drives (sharing_id, workspace_id, owner_instance, root_id, owner_email, state, at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (sharing_id) DO UPDATE SET workspace_id = EXCLUDED.workspace_id,
+  await m.query(`INSERT INTO twake_drives
+      (sharing_id, workspace_id, owner_instance, root_id, owner_email, of_organization, state, at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (sharing_id) DO UPDATE SET workspace_id = EXCLUDED.workspace_id,
       owner_instance = EXCLUDED.owner_instance, root_id = EXCLUDED.root_id, owner_email = EXCLUDED.owner_email,
-      state = EXCLUDED.state, at = EXCLUDED.at`,
-  [row.sharing_id, row.workspace_id, row.owner_instance, row.root_id, row.owner_email, row.state, row.at]);
+      of_organization = EXCLUDED.of_organization, state = EXCLUDED.state, at = EXCLUDED.at`,
+  [row.sharing_id, row.workspace_id, row.owner_instance, row.root_id, row.owner_email, row.of_organization, row.state,
+    row.at]);
 }
 
 /**
@@ -102,17 +112,20 @@ export async function syncDriveWorkspace(db: HomeDBManager, sharingId: string) {
 /**
  * The workspace of a drive no longer shared stays with the owner of the drive alone: the teams of the drive leave it,
  * in a team site she gets it as an owner by her own e-mail, as she owns it in her personal site, and the others lose
- * their own access to its documents.
+ * their own access to its documents. The drive of an organization has no owner: everyone loses them. In a team site,
+ * any other drive names its owner by owner_email or by its instance.
  */
 async function keepForOwner(db: HomeDBManager, m: EntityManager, drive: DriveRow, workspaceId: number) {
   await attachDriveTeams(m, workspaceId, drive.sharing_id, false);
   await shareWithMembers(db, m, drive.sharing_id, workspaceId, false);
   const site = await siteOwnerOf(db, workspaceId);
-  if (site && site.owner_id === null && drive.owner_email) {
+  const recorded = drive.of_organization ? null : drive.owner_email;
+  if (site && site.owner_id === null && recorded) {
     db.unwrapQueryResult(await db.updateWorkspacePermissions({ userId: (await installationAccount(db)).id }, workspaceId,
-      { users: { [drive.owner_email]: "owners" } }));
+      { users: { [recorded]: "owners" } }));
   }
-  await removeDocAccesses(db, m, workspaceId, await driveOwnerEmail(db, drive), null);
+  const ownerEmail = drive.of_organization ? null : await driveOwnerEmail(db, drive);
+  await removeDocAccesses(db, m, workspaceId, ownerEmail, null, Boolean(drive.of_organization));
 }
 
 /** The site where the workspace of a new drive goes, and who makes it; null when the organization has no site yet */
@@ -182,7 +195,8 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
           WHERE owner_instance = $1 AND root_id = $2 AND sharing_id <> $3 AND made_at >= $4`,
       [instance, rootId, sharingId, at])).length) {
         await saveDrive(m, { sharing_id: sharingId, workspace_id: null, owner_instance: instance, root_id: rootId,
-          owner_email: text(req.body?.owner_email) || null, state: "removed", at });
+          owner_email: text(req.body?.owner_email) || null, state: "removed", at,
+          of_organization: isOrganizationInstance(instance, text(req.body?.organization_id)) });
         return { state: "removed" as const, workspace_id: null, created: false };
       }
       if (step.action === "make") {
@@ -197,8 +211,12 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       }
       if (!step.action) { return { state: step.state, workspace_id: workspaceId, created: false }; }
       if (workspaceId) { await attachDriveTeams(m, workspaceId, sharingId); }
+      // Recorded when the drive is made only
+      const ofOrganization = step.action === "make" ?
+        isOrganizationInstance(instance, text(req.body?.organization_id)) : known?.of_organization ?? null;
       await saveDrive(m, { sharing_id: sharingId, workspace_id: workspaceId, owner_instance: instance, root_id: rootId,
-        owner_email: text(req.body?.owner_email) || known?.owner_email || null, state: step.state, at });
+        owner_email: text(req.body?.owner_email) || known?.owner_email || null, of_organization: ofOrganization,
+        state: step.state, at });
       if (step.action === "make") {
         await m.query(`UPDATE twake_drives SET made_at = $2 WHERE sharing_id = $1`, [sharingId, at]);
       }
@@ -243,7 +261,12 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       if (step.action === "keep" && actor) {
         await keepForOwner(db(), m, known!, workspaceId!);
       } else if (step.action === "trash" && actor) {
-        await shareWithMembers(db(), m, sharingId, workspaceId!, false);
+        // Nobody owns the drive of an organization: whoever made a document must not reach it from the trash
+        if (known!.of_organization) {
+          await keepForOwner(db(), m, known!, workspaceId!);
+        } else {
+          await shareWithMembers(db(), m, sharingId, workspaceId!, false);
+        }
         db().unwrapQueryResult(await db().softDeleteWorkspace({ userId: actor }, workspaceId!));
       } else if (step.action === "delete" && actor) {
         const held: { id: string, source_id: string }[] = await m.query(
@@ -256,7 +279,8 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       }
       if (step.action || !known) {
         await saveDrive(m, { sharing_id: sharingId, workspace_id: workspaceId, owner_instance: known?.owner_instance ?? instance,
-          root_id: known?.root_id ?? null, owner_email: known?.owner_email ?? null, state: step.state, at });
+          root_id: known?.root_id ?? null, owner_email: known?.owner_email ?? null,
+          of_organization: known?.of_organization ?? null, state: step.state, at });
       }
       return step.state;
     });

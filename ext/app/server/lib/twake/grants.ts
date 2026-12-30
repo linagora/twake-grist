@@ -189,10 +189,10 @@ export async function driveOwnerEmail(db: HomeDBManager,
  * people who leave it (`leaving` null: all but the owner of the drive).
  */
 export async function removeDocAccesses(db: HomeDBManager, m: EntityManager, workspaceId: number,
-  ownerEmail: string | null, leaving: string[] | null) {
+  ownerEmail: string | null, leaving: string[] | null, nobodyOwns = false) {
   const site = await siteOwnerOf(db, workspaceId);
   // Without knowing who the owner is in a team site, taking off everyone would take her documents from her
-  if (!site || (!leaving && !ownerEmail && site.owner_id === null)) { return; }
+  if (!site || (!leaving && !ownerEmail && !nobodyOwns && site.owner_id === null)) { return; }
   const actorId = (await actorOf(db, workspaceId))!;
   const keep = { email: ownerEmail,
     ids: [actorId, db.getEveryoneUserId(), db.getAnonymousUserId()] };
@@ -223,17 +223,19 @@ export async function removeDocAccesses(db: HomeDBManager, m: EntityManager, wor
 async function leaveDriveDocs(db: HomeDBManager, m: EntityManager, kind: string, id: string, emails: string[],
   emptied = false) {
   if (kind !== "shared_drive" || !emails.length) { return; }
-  const drive: { workspace_id: number, owner_email: string | null, owner_instance: string | null }[] = await m.query(
-    `SELECT workspace_id, owner_email, owner_instance FROM twake_drives
+  const drive: {
+    workspace_id: number, owner_email: string | null, owner_instance: string | null, of_organization: boolean | null,
+  }[] = await m.query(`SELECT workspace_id, owner_email, owner_instance, of_organization FROM twake_drives
       WHERE sharing_id = $1 AND state = 'live' AND workspace_id IS NOT NULL`, [id]);
   if (!drive.length) { return; }
   // Read back: a removal delivered late leaves a member who came back since
   const gone: { email: string }[] = await m.query(`SELECT email FROM twake_source_members
     WHERE source_kind = $1 AND source_id = $2 AND removed AND email = ANY($3)`, [kind, id, emails]);
   if (!gone.length) { return; }
-  let ownerEmail = drive[0].owner_email;
-  // The end of a drive empties its list, its owner included: in a team site, the list is acted on once she is known
-  if (emptied) {
+  let ownerEmail = drive[0].of_organization ? null : drive[0].owner_email;
+  // The end of a drive empties its list, its owner included: in a team site, the list is acted on once she is known.
+  // The drive of an organization has none
+  if (emptied && !drive[0].of_organization) {
     ownerEmail = await driveOwnerEmail(db, drive[0]);
     if (!ownerEmail && (await siteOwnerOf(db, drive[0].workspace_id))?.owner_id === null) { return; }
   }

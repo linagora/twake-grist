@@ -1167,3 +1167,187 @@ test("a drive is as old as its earliest state, whenever it comes", async () => {
   await drive(name, 1);
   assert.equal(await sharedAgain(name, 3), id);
 });
+
+/**
+ * A drive in the site of acme, recorded without owner_email, with a document made by each of its two members. It lies on
+ * the organization instance (slug: the id of the organization) unless `owner` is a person.
+ */
+const orgDrive = async (name: string, owner = ACME) => {
+  const made = await admin("PUT", `/drives/${name}/`, {
+    instance: `https://${INSTANCE(owner)}/`, organization_id: ACME, name, root_id: `${name}-root`, at: at(1),
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  await membersOfDrive(name, 1, [ALICE, BOB]);
+  const ws = made.body.workspace_id as number;
+  const docs: string[] = [];
+  for (const who of [alice, bob]) {
+    docs.push((await api(who, "POST", `/api/workspaces/${ws}/docs`, { name })).body);
+  }
+  assert.equal((await docOf(alice, docs[1]))?.workspace.id, ws);
+  const ok = async (sent: Promise<{ status: number }>) => assert.equal((await sent).status, 200);
+  return {
+    ws,
+    docs,
+    revoked: (s: number) => ok(remove(name, s, false, owner, "revoked")),
+    trashed: (s: number) => ok(remove(name, s, false, owner)),
+    destroyed: (s: number) => ok(remove(name, s, true, owner)),
+    emptied: (s: number) => ok(membersOfDrive(name, s, [])),
+    // One member.removed each
+    cascade: async (s: number) => {
+      for (const email of [ALICE, BOB]) {
+        await ok(admin("POST", "/grants/members/",
+          { source_kind: "shared_drive", source_id: name, at: at(s), remove: [{ email }] }));
+      }
+    },
+    restored: (s: number) => ok(admin("POST", `/drives/${name}/restore`,
+      { instance: `https://${INSTANCE(owner)}/`, at: at(s) })),
+    state: async () => (await admin("GET", `/drives/${name}/`)).body.state as string,
+  };
+};
+
+/** What Grist records of the kind of a drive: "t" of an organization, "f" of a person, "" unknown */
+const kindOf = async (name: string) => {
+  const db = database();
+  try {
+    return (await db.run(`SELECT of_organization FROM twake_drives WHERE sharing_id = '${name}'`))[0];
+  } finally {
+    db.close();
+  }
+};
+
+/** Nobody of the drive reaches its documents, in the trash or not, and none has an access of her own on them */
+const assertNobodyReaches = async (docs: string[]) => {
+  for (const id of docs) {
+    for (const who of [alice, bob]) {
+      assert.equal(await docOf(who, id), null);
+      assert.equal(await docOf(who, `${id}?showRemoved=1`), null);
+    }
+  }
+  const db = database();
+  try {
+    assert.deepEqual(await db.run(`SELECT l.email FROM acl_rules a JOIN group_users g ON g.group_id = a.group_id
+      JOIN logins l ON l.user_id = g.user_id WHERE a.doc_id IN ('${docs.join("','")}') AND l.email IN ('${ALICE}', '${BOB}')`),
+    []);
+  } finally {
+    db.close();
+  }
+};
+
+/** The workspace of each document, gone with it, and whether that workspace is in the trash */
+const kept = async (ws: number, docs: string[]) => {
+  const db = database();
+  try {
+    return {
+      docs: await db.run(`SELECT workspace_id FROM docs WHERE id IN ('${docs.join("','")}')`),
+      trashed: (await db.run(`SELECT removed_at IS NOT NULL FROM workspaces WHERE id = ${ws}`))[0] === "t",
+    };
+  } finally {
+    db.close();
+  }
+};
+const both = (ws: number) => [`${ws}`, `${ws}`];
+
+test("an organization drive that ends leaves its documents to nobody, whatever message comes first", async () => {
+  const orders = [["revoked", "emptied"], ["emptied", "revoked"], ["cascade", "revoked", "emptied"],
+    ["cascade", "emptied", "revoked"], ["revoked", "cascade", "emptied"]] as const;
+  for (const [i, order] of orders.entries()) {
+    const d = await orgDrive(`ended-${i}-${run}`);
+    for (const [s, step] of order.entries()) {
+      await d[step](s + 2);
+      // Whichever comes first is enough on its own
+      await assertNobodyReaches(d.docs);
+    }
+    assert.deepEqual(await kept(d.ws, d.docs), { docs: both(d.ws), trashed: false }, order.join(", "));
+  }
+});
+
+test("the workspace of an ended organization drive follows its folder: trash, restoration, destruction", async () => {
+  const d = await orgDrive(`ended-trash-${run}`);
+  await d.revoked(2);
+  await d.emptied(3);
+  await d.trashed(4);
+  await d.trashed(4);
+  assert.deepEqual(await kept(d.ws, d.docs), { docs: both(d.ws), trashed: true });
+  await assertNobodyReaches(d.docs);
+  // The removals keep what was recorded when the drive was made
+  assert.equal(await kindOf(`ended-trash-${run}`), "t");
+  // Out of the trash, for nobody: the drive has no owner, and no member comes back
+  await d.restored(5);
+  await d.restored(5);
+  await d.trashed(4);
+  assert.deepEqual(await kept(d.ws, d.docs), { docs: both(d.ws), trashed: false });
+  assert.equal(await d.state(), "revoked");
+  await assertNobodyReaches(d.docs);
+  await d.trashed(6);
+  await d.destroyed(7);
+  await d.destroyed(7);
+  await d.revoked(8);
+  assert.equal((await admin("POST", `/drives/ended-trash-${run}/restore`,
+    { instance: `https://${INSTANCE(ACME)}/`, at: at(9) })).status, 409);
+  assert.equal(await d.state(), "destroyed");
+  assert.deepEqual((await kept(d.ws, d.docs)).docs, []);
+});
+
+test("an organization drive whose folder is trashed before any other message leaves its documents to nobody", async () => {
+  const d = await orgDrive(`ended-trash-first-${run}`);
+  await d.trashed(2);
+  await assertNobodyReaches(d.docs);
+  await d.emptied(3);
+  await d.revoked(4);
+  assert.deepEqual(await kept(d.ws, d.docs), { docs: both(d.ws), trashed: true });
+  await d.restored(5);
+  await assertNobodyReaches(d.docs);
+});
+
+test("an organization drive has no owner, whatever e-mail its messages carry", async () => {
+  for (const first of ["revoked", "emptied"] as const) {
+    const name = `ownerful-${first}-${run}`;
+    const d = await orgDrive(name);
+    assert.equal((await admin("PUT", `/drives/${name}/`, { instance: `https://${INSTANCE(ACME)}/`,
+      organization_id: ACME, owner_email: ALICE, name, root_id: `${name}-root`, at: at(2) })).status, 200);
+    await d[first](3);
+    await assertNobodyReaches(d.docs);
+    await d.trashed(4);
+    await d.restored(5);
+    await assertNobodyReaches(d.docs);
+    assert.ok([403, 404].includes((await api(alice, "GET", `/api/workspaces/${d.ws}`)).status));
+  }
+});
+
+test("a drive of a person recorded without owner_email is not treated as one of an organization", async () => {
+  const name = `person-${run}`;
+  const d = await orgDrive(name, "alice");
+  const docs = { alices: d.docs[0], bobs: d.docs[1] };
+  await d.revoked(2);
+  await assertOwnedByAlice(docs);
+  await d.trashed(3);
+  await d.restored(4);
+  await assertOwnedByAlice(docs);
+  assert.equal(await kindOf(name), "f");
+});
+
+// The end of a drive as the side service sends it: the empty list of its members, then its removal
+test("an emptied drive of a person recorded without owner_email finds its owner by her instance", async () => {
+  const d = await orgDrive(`person-ended-${run}`, "alice");
+  await d.emptied(2);
+  await d.revoked(3);
+  assert.equal((await docOf(alice, d.docs[0]))?.access, "owners");
+  // Bob left the drive: he loses what he made
+  assert.equal(await docOf(bob, d.docs[1]), null);
+});
+
+test("a member who leaves a drive still shared loses what she made, though its owner is unknown", async () => {
+  const name = `unknown-leave-${run}`;
+  const d = await orgDrive(name, "nobody");
+  assert.equal((await admin("POST", "/grants/members/",
+    { source_kind: "shared_drive", source_id: name, at: at(2), remove: [{ email: BOB }] })).status, 200);
+  assert.equal(await docOf(bob, d.docs[1]), null);
+  assert.equal((await docOf(alice, d.docs[0]))?.access, "owners");
+});
+
+test("an empty list of members does not end an organization drive", async () => {
+  const d = await orgDrive(`not-ended-${run}`);
+  await d.emptied(2);
+  assert.equal(await d.state(), "live");
+  assert.deepEqual(await kept(d.ws, d.docs), { docs: both(d.ws), trashed: false });
+});
