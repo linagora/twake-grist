@@ -258,3 +258,27 @@ test("A to B then B to A ends at A, in either order of arrival", async () => {
     assert.deepEqual(rowsOf(drive.source), [`${a}:${host(uid)}:false`], order);
   }
 });
+
+// Grist keeps the sub the SSO gives at each sign-in, which need not be the identifier of the directory
+const signedInAs = (email: string, sub: string) => psql(`UPDATE users u
+  SET options = jsonb_set(u.options::jsonb, '{ssoExtraInfo,sub}', '"${sub}"')::json
+  FROM logins l WHERE l.user_id = u.id AND l.email = '${email}'`);
+
+test("a user.created of a person who signs in with another sub is taken", async () => {
+  await person("nan");
+  signedInAs(mail("nan"), `sso-nan-${RUN}`);
+  const again = await admin("POST", "/users/", { email: mail("nan"), sub: `nan-${RUN}`, workplace_fqdn: host("nan") });
+  assert.deepEqual([again.status, again.body?.created], [200, false]);
+});
+
+test("her own user.created played again after her change is taken, whatever the sub she signs in with", async () => {
+  const [old, now] = [mail("oli"), `oli.new-${RUN}@grist-drive.test`];
+  await person("oli");
+  signedInAs(old, `sso-oli-${RUN}`);
+  assert.equal((await change(old, now, T1)).status, 200);
+  const again = await admin("POST", "/users/", { email: old, sub: `oli-${RUN}`, workplace_fqdn: host("oli") });
+  assert.deepEqual([again.status, again.body?.created], [200, false]);
+  assert.deepEqual([logins(old), logins(now)], [0, 1]);
+  // Without an instance nothing says it is her
+  assert.equal((await admin("POST", "/users/", { email: old, sub: `oli-${RUN}` })).status, 409);
+});

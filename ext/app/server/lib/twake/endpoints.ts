@@ -1,9 +1,11 @@
 import { ApiError } from "app/common/ApiError";
 import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
+import log from "app/server/lib/log";
 import { addAdminEndpoints } from "app/server/lib/twake/admin";
 import { addBrowserEndpoints } from "app/server/lib/twake/browser";
 import { addDriveEndpoints } from "app/server/lib/twake/drives";
+import { bareInstance } from "app/server/lib/twake/events";
 import { moveMemberRows, syncInstance } from "app/server/lib/twake/grants";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { addSiteEndpoints, joinSite } from "app/server/lib/twake/sites";
@@ -61,9 +63,16 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
       const current = (await currentEmails(m, [told.toLowerCase()])).get(told.toLowerCase())!;
       const email = current === told.toLowerCase() ? told : current;
       const before = await db().getExistingUserByLogin(email, m);
-      const known = before?.options?.ssoExtraInfo?.sub;
-      // The account of another person, as Docs answers: nothing is written
-      if (typeof known === "string" && known !== sub) { throw new ApiError("This e-mail belongs to another person", 409); }
+      // Read through a former e-mail, the account is hers only on her instance. Not on the sub: Grist writes there the
+      // one of the SSO at each sign-in, which need not be the identifier of the directory
+      if (before && current !== told.toLowerCase()) {
+        const known = before.options?.ssoExtraInfo?.workplaceFqdn;
+        const given = req.body.workplace_fqdn;
+        if (!known || typeof given !== "string" || bareInstance(given) !== bareInstance(known)) {
+          log.warn(`twake: a creation at a former e-mail is not proven to be of account ${before.id}, refused`);
+          throw new ApiError("This e-mail belongs to another person", 409);
+        }
+      }
       const extra = {
         ...before?.options?.ssoExtraInfo,
         sub,
