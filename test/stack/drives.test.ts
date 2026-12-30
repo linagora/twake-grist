@@ -1097,3 +1097,73 @@ test("a document left in a person's drive enters another person's drive", async 
   assert.equal((await docOf(alice, doc))?.workspace.id, made.body.workspace_id);
   assert.equal(await docOf(erin.who, doc), null);
 });
+
+/** Everything a drive may still send: its members, its ends, the return of its root, its destruction */
+const tellItAll = async (name: string, owner: string) => {
+  const instance = `https://${INSTANCE(owner)}/`;
+  await membersOfDrive(name, 6, []);
+  await remove(name, 6, false, owner, "revoked");
+  await remove(name, 7, false, owner);
+  const restored = await admin("POST", `/drives/${name}/restore`, { instance, at: at(8) });
+  assert.deepEqual(restored, { status: 410, body: { reason: "purged" } });
+  assert.equal((await remove(name, 9, true, owner)).status, 200);
+};
+
+test("a drive told after a newer one on its root gets no workspace, in the personal site of an owner", async () => {
+  const name = `newer-solo-${run}`;
+  const erin = await erinsSite();
+  const id = (await solo(name, 1)).body.workspace_id;
+  await membersOfDrive(name, 1, [ERIN, BOB]);
+  const doc = await erin.request(`/workspaces/${id}/docs`, { name });
+  // At the same date, the drive in place keeps its workspace
+  for (const [earlier, s] of [[`${name}-same`, 1], [`${name}-before`, 0]] as const) {
+    // Its members come before its state
+    await membersOfDrive(earlier, s, [ALICE]);
+    assert.deepEqual((await solo(earlier, s, `${name}-root`)).body, { state: "removed", workspace_id: null });
+    await tellItAll(earlier, "erin");
+  }
+  assert.deepEqual((await admin("GET", `/drives/${name}/`)).body, { sharing_id: name, workspace_id: id, state: "live" });
+  assert.equal((await docOf(bob, doc))?.workspace.id, id);
+  assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
+  assert.equal(await docOf(alice, doc), null);
+});
+
+for (const [site, owner, ownerEmail] of [["a team site", "alice", ALICE], ["the site of an organization", ACME, undefined]]) {
+  test(`a drive told after a newer one on its root gets no workspace, in ${site}`, async () => {
+    const name = `newer-${owner}-${run}`;
+    const state = (sharingId: string, s: number) => admin("PUT", `/drives/${sharingId}/`, {
+      instance: `https://${INSTANCE(owner!)}/`, organization_id: ACME, owner_email: ownerEmail, name,
+      root_id: `${name}-root`, at: at(s),
+    });
+    const id = (await state(name, 1)).body.workspace_id;
+    await membersOfDrive(name, 1, [ALICE, BOB]);
+    const doc = (await api(bob, "POST", `/api/workspaces/${id}/docs`, { name })).body as string;
+    const erin = (await erinsSite()).who;
+    for (const [earlier, s] of [[`${name}-same`, 1], [`${name}-before`, 0]] as const) {
+      await membersOfDrive(earlier, s, [ERIN]);
+      assert.deepEqual((await state(earlier, s)).body, { state: "removed", workspace_id: null });
+      await tellItAll(earlier, owner!);
+    }
+    assert.deepEqual((await admin("GET", `/drives/${name}/`)).body, { sharing_id: name, workspace_id: id, state: "live" });
+    const kept = await docOf(bob, doc);
+    assert.deepEqual([kept?.workspace.id, kept?.access], [id, "owners"]);
+    assert.equal(await docOf(erin, doc), null);
+  });
+}
+
+test("a root shared again takes the workspace of an earlier drive whose last news are more recent", async () => {
+  const name = `newer-news-${run}`;
+  const id = (await drive(name, 1)).body.workspace_id;
+  await rename(name, 5, "Told late");
+  assert.equal(await sharedAgain(name, 3), id);
+  await drive(name, 7);
+  assert.equal((await admin("GET", `/drives/${name}-again/`)).body.workspace_id, id);
+});
+
+test("a drive is as old as its earliest state, whenever it comes", async () => {
+  const name = `made-late-${run}`;
+  const id = (await drive(name, 5)).body.workspace_id;
+  // Its creation comes after a later state of it
+  await drive(name, 1);
+  assert.equal(await sharedAgain(name, 3), id);
+});

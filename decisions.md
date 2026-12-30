@@ -224,3 +224,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: left in the old workspace, it would be deleted with the old drive.
 - Limit: until that move is made, the document is deleted with the drive it left. This is the case when the drive it arrived in gets no workspace in time, or Grist does not let it in, as it may with a drive in another site or without organization. A warning with the ids is logged at the deletion. A move still due is also tried when a person has moved the document by hand in Grist meanwhile, at the next state of the drive it is due to.
+
+## 2026-12-30, [Product] The workspace of a root goes to the more recent drive
+
+- Decision: a drive Grist is told of for the first time, on a root that already has a drive as recent or more recent, gets no workspace: it is recorded as removed. The drive in place keeps its workspace. This completes "A drive whose removal is late stops when Grist learns of it": a new drive takes the workspace of a root only from a less recent one.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: a root goes to one drive after another, and the events of the earlier one can come last.
+- Limit: no state of a drive carries its creation date, so the earliest date of its states stands for it (`twake_drives.made_at`), from the one that made its workspace. A drive whose creation was lost looks as recent as the first state received, and a drive dated before it on the same root then gets no workspace for good. A drive refused while a newer one was dated by its first state stays refused when that one's creation comes later and older. Drives recorded before the column have no such date and are treated as older. Two drives of one root told at the same moment are not serialized.
