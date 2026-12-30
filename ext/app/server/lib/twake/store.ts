@@ -118,7 +118,60 @@ const TABLES = [
     doc_id varchar NOT NULL,
     PRIMARY KEY (sharing_id, doc_id)
   )`,
+  // The e-mails a person left, each with the one she took and when: a member list that still names a former e-mail
+  // is read at the current one
+  `CREATE TABLE IF NOT EXISTS twake_email_changes (
+    previous_email varchar PRIMARY KEY,
+    email varchar NOT NULL,
+    at timestamptz NOT NULL
+  )`,
 ];
+
+// Serialises the changes of e-mail against the member writes that read them
+export const lockEmailChanges = (m: EntityManager, shared = false) =>
+  m.query(`SELECT pg_advisory_xact_lock${shared ? "_shared" : ""}(hashtext('twake_email_changes'))`);
+
+/** The current e-mail of each given one, following the changes; a chain that loops stops where it started. */
+export async function currentEmails(m: EntityManager, emails: string[]): Promise<Map<string, string>> {
+  const current = new Map(emails.map((e) => [e, e]));
+  const seen = new Set(emails);
+  let pending = [...seen].filter(Boolean);
+  while (pending.length) {
+    const rows: { previous_email: string, email: string }[] = await m.query(
+      `SELECT previous_email, email FROM twake_email_changes WHERE previous_email = ANY($1)`, [pending]);
+    const next = new Map(rows.map((r) => [r.previous_email, r.email]));
+    for (const [from, to] of current) { if (next.has(to)) { current.set(from, next.get(to)!); } }
+    pending = [...new Set(rows.map((r) => r.email))].filter((e) => !seen.has(e));
+    pending.forEach((e) => seen.add(e));
+  }
+  return current;
+}
+
+/**
+ * Records that `previous` became `email` at `at`; false when a change of `previous` as recent is known, or when a
+ * newer change already led from `email` back to `previous`. A change back to an e-mail makes it current again.
+ */
+export async function recordEmailChange(m: EntityManager, previous: string, email: string, at: Date) {
+  const known = (await m.query(`SELECT at FROM twake_email_changes WHERE previous_email = $1`, [previous]))[0];
+  if (known && new Date(known.at).getTime() >= at.getTime()) { return false; }
+  let cursor = email, latest = 0;
+  const seen = new Set<string>();
+  while (!seen.has(cursor)) {
+    seen.add(cursor);
+    const step = (await m.query(`SELECT email, at FROM twake_email_changes WHERE previous_email = $1`, [cursor]))[0];
+    if (!step) { break; }
+    latest = Math.max(latest, new Date(step.at).getTime());
+    if (step.email === previous) {
+      if (latest >= at.getTime()) { return false; }
+      break;
+    }
+    cursor = step.email;
+  }
+  await m.query(`INSERT INTO twake_email_changes (previous_email, email, at) VALUES ($1, $2, $3)
+    ON CONFLICT (previous_email) DO UPDATE SET email = EXCLUDED.email, at = EXCLUDED.at`, [previous, email, at]);
+  await m.query(`DELETE FROM twake_email_changes WHERE previous_email = $1 AND at < $2`, [email, at]);
+  return true;
+}
 
 /** How far ahead of the clock of Grist a date of the side service may be */
 const CLOCK_SKEW_MS = 5 * 60_000;

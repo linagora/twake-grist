@@ -402,6 +402,32 @@ const rowsOf = async (m: EntityManager, source: Source): Promise<MemberRow[]> =>
 
 export interface Change { emails: string[], removed: string[] }
 
+/** The rows of a former e-mail of a person, moved to her current one, and the teams of their sources tied again */
+export async function moveMemberRows(db: HomeDBManager, m: EntityManager, previous: string, current: string) {
+  const rows: (MemberRow & Record<"source_kind" | "source_id", string>)[] = await m.query(
+    `SELECT * FROM twake_source_members WHERE email = $1 ORDER BY source_kind, source_id FOR UPDATE`, [previous]);
+  const sources = new Map<string, Source>();
+  for (const row of rows) {
+    const where = `source_kind = $1 AND source_id = $2 AND workplace_fqdn = $3 AND email = $4`;
+    const key = [row.source_kind, row.source_id, row.workplace_fqdn];
+    const [taken] = await m.query(`SELECT read_only, removed, at FROM twake_source_members WHERE ${where} FOR UPDATE`,
+      [...key, current]);
+    if (taken) {
+      // One row stays: live if either was, with the stronger right of the live ones, at the later date
+      const live = [taken, row].filter((r) => !r.removed);
+      const readOnly = (live.length ? live : [taken, row]).every((r) => r.read_only);
+      const at = new Date(Math.max(new Date(taken.at).getTime(), new Date(row.at).getTime()));
+      await m.query(`UPDATE twake_source_members SET read_only = $5, removed = $6, at = $7 WHERE ${where}`,
+        [...key, current, readOnly, taken.removed && row.removed, at]);
+      await m.query(`DELETE FROM twake_source_members WHERE ${where}`, [...key, previous]);
+    } else {
+      await m.query(`UPDATE twake_source_members SET email = $5 WHERE ${where}`, [...key, previous, current]);
+    }
+    sources.set(`${row.source_kind}\n${row.source_id}`, { kind: row.source_kind, id: row.source_id });
+  }
+  for (const s of sources.values()) { await syncTeams(db, m, s.kind, s.id); }
+}
+
 /**
  * The e-mails of Grist of the people a change wrote and removed. A person one of the live rows still stands for is not
  * reported removed, whichever row of theirs went.

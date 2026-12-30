@@ -4,10 +4,10 @@ import { GristServer } from "app/server/lib/GristServer";
 import { addAdminEndpoints } from "app/server/lib/twake/admin";
 import { addBrowserEndpoints } from "app/server/lib/twake/browser";
 import { addDriveEndpoints } from "app/server/lib/twake/drives";
-import { syncInstance } from "app/server/lib/twake/grants";
+import { moveMemberRows, syncInstance } from "app/server/lib/twake/grants";
 import { Publisher } from "app/server/lib/twake/publisher";
 import { addSiteEndpoints, joinSite } from "app/server/lib/twake/sites";
-import { asOfParam } from "app/server/lib/twake/store";
+import { asOfParam, currentEmails, lockEmailChanges, recordEmailChange } from "app/server/lib/twake/store";
 
 import { timingSafeEqual } from "crypto";
 import * as express from "express";
@@ -69,6 +69,31 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
     // A drive may name her by her instance alone: the teams get her now that she is known on it
     if (extra.workplaceFqdn) { await syncInstance(db(), extra.workplaceFqdn); }
     res.status(before ? 200 : 201).json({ id: user.id, created: !before });
+  }));
+
+  // A person took another e-mail: her account and the member rows of the former one move to it. Two accounts, one on
+  // each e-mail, are not merged
+  app.post("/twake-service/users/email/", ...admin, expressWrap(async (req, res) => {
+    const previous = requiredString(req.body, "previous_email").toLowerCase();
+    const email = requiredString(req.body, "email").toLowerCase();
+    const at = asOfParam(req.body.as_of);
+    if (previous === email) { return res.json({ changed: false }); }
+    const changed = await db().connection.transaction(async (m) => {
+      await lockEmailChanges(m);
+      if (!await recordEmailChange(m, previous, email, at)) { return false; }
+      const current = (await currentEmails(m, [email])).get(email)!;
+      const before = await db().getExistingUserByLogin(previous, m);
+      const after = await db().getExistingUserByLogin(current, m);
+      if (before && after && before.id !== after.id) { throw new ApiError("two accounts", 409); }
+      if (before && !after) {
+        await db().updateUserEmail(previous, current, m);
+        // The core clears the name until the next sign-in: she keeps hers
+        await m.query(`UPDATE users SET name = $2 WHERE id = $1`, [before.id, before.name]);
+      }
+      await moveMemberRows(db(), m, previous, current);
+      return true;
+    });
+    res.json({ changed });
   }));
 
   // The members of a large organization are written in one call
