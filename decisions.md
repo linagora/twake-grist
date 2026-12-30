@@ -251,3 +251,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: the drive is over, so nobody reaches a document through it, and the pointers of its folder are personal ones again.
 - Scope: drives of a person. A state without `owner`, from an older stack, is applied as before.
+
+## 2026-12-30, [Architecture] An owner unknown at the removal of her drive gets it from the ended state
+
+- Decision: when `drive.removed` could name no owner (team site, no `owner_email`, instance unknown), the ended state that names her gives her the workspace and takes off the others' direct accesses, as the removal would have. An owner no list of members ever named gets it too. This is done once.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: the ended state is the first message that says who owns the drive.
+- Scope: drives of a person that are no longer live.

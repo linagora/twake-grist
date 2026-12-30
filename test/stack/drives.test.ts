@@ -1448,3 +1448,76 @@ test("an owner named with an organization drive is ignored", async () => {
   assert.equal((await endedOwnedBy(name, 2, ALICE)).status, 200);
   await assertNobodyReaches(d.docs);
 });
+
+/** What the side service sends for the ended state of a drive of a person: the list, then the removal */
+const endedState = async (name: string, s: number, instance = "nobody") => {
+  assert.equal((await endedOwnedBy(name, s, ALICE)).status, 200);
+  assert.equal((await remove(name, s, false, instance, "revoked")).status, 200);
+};
+
+test("the owner of an ended drive keeps what a member made, and a document he brought in, after its removal", async () => {
+  const name = `ended-rows-${run}`;
+  const ws = (await drive(name, 1)).body.workspace_id;
+  await membersOfDrive(name, 1, [ALICE, BOB]);
+  const made = (await api(bob, "POST", `/api/workspaces/${ws}/docs`, { name })).body as string;
+  // Made by bob in his personal site, then moved into the drive
+  const home = (await (await bob.request(`${GRIST}/o/docs/api/orgs/current/workspaces`, { headers: asGrist })).json() as any[])
+    .find((w) => w.name === "Home").id;
+  const moved = await (await bob.request(`${GRIST}/o/docs/api/workspaces/${home}/docs`,
+    { method: "POST", headers: asGrist, body: JSON.stringify({ name }) })).json() as string;
+  assert.equal((await admin("POST", `/documents/${moved}/gestures/apply/`, {
+    field: "move", as_of: at(1), author_instance: INSTANCE("bob"),
+    arrived: { source_id: name, owner_instance: INSTANCE("alice"), name: "Drive" },
+  })).status, 200);
+  assert.equal((await docOf(alice, moved))?.access, "editors");
+  assert.equal((await remove(name, 2, false, "alice", "revoked")).status, 200);
+  await endedState(name, 3, "alice");
+  assert.equal((await docOf(alice, made))?.access, "owners");
+  assert.equal((await docOf(alice, moved))?.access, "editors");
+  assert.equal(await docOf(bob, made), null);
+});
+
+test("the owner nothing named at the removal of her drive gets its documents from the ended state, once", async () => {
+  for (const before of ["revoked", "left", "trashed"] as const) {
+    const name = `ended-unknown-${before}-${run}`;
+    const d = await orgDrive(name, "nobody");
+    if (before === "left") {
+      assert.equal((await admin("POST", "/grants/members/",
+        { source_kind: "shared_drive", source_id: name, at: at(2), remove: [{ email: BOB }] })).status, 200);
+    }
+    assert.equal((await remove(name, 3, false, "nobody", before === "trashed" ? "trashed" : "revoked")).status, 200);
+    await endedState(name, 4);
+    const hers = before === "trashed" ? `${d.docs[1]}?showRemoved=1` : d.docs[1];
+    assert.equal((await docOf(alice, hers))?.access, "owners", before);
+    assert.equal(await docOf(bob, hers), null, before);
+    if (before === "trashed") { continue; }
+    // What she shares after the end stays, whatever state comes again
+    assert.equal((await api(alice, "PATCH", `/api/docs/${d.docs[1]}/access`,
+      { delta: { users: { [BOB]: "viewers" } } })).status, 200);
+    for (const s of [4, 2, 5]) { await endedState(name, s); }
+    assert.equal((await docOf(bob, d.docs[1]))?.access, "viewers", before);
+  }
+});
+
+test("an owner no list ever named gets the documents of her ended drive from its state, once", async () => {
+  // drive.removed arrives before the ended state, or is lost
+  for (const removal of ["told", "lost"] as const) {
+    const name = `ended-unlisted-${removal}-${run}`;
+    const made = await admin("PUT", `/drives/${name}/`, {
+      instance: `https://${INSTANCE("nobody")}/`, organization_id: ACME, name, root_id: `${name}-root`, at: at(1),
+    });
+    await membersOfDrive(name, 1, [BOB]);
+    const doc = (await api(bob, "POST", `/api/workspaces/${made.body.workspace_id}/docs`, { name })).body as string;
+    assert.equal((await admin("POST", "/grants/members/",
+      { source_kind: "shared_drive", source_id: name, at: at(2), remove: [{ email: BOB }] })).status, 200);
+    assert.equal(await docOf(alice, doc), null);
+    if (removal === "told") { assert.equal((await remove(name, 3, false, "nobody", "revoked")).status, 200); }
+    await endedState(name, 4);
+    assert.equal((await docOf(alice, doc))?.access, "owners", removal);
+    assert.equal(await docOf(bob, doc), null, removal);
+    assert.equal((await api(alice, "PATCH", `/api/docs/${doc}/access`,
+      { delta: { users: { [BOB]: "viewers" } } })).status, 200);
+    for (const s of [4, 2, 5]) { await endedState(name, s); }
+    assert.equal((await docOf(bob, doc))?.access, "viewers", removal);
+  }
+});
