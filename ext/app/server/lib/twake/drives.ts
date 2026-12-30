@@ -51,19 +51,38 @@ async function saveDrive(m: EntityManager, row: DriveRow) {
 /**
  * Grist lists a workspace of a personal site to its direct users only, not through teams: there, the members of a drive
  * are also direct users of its workspace, or all taken off it when `on` is false. The owner of the site keeps her role.
+ * This is for the listing only: when Grist refuses a direct user, the rest goes on.
  */
 async function shareWithMembers(db: HomeDBManager, m: EntityManager, sharingId: string, workspaceId: number,
                                 on: boolean) {
   const ownerId = (await siteOwnerOf(db, workspaceId))?.owner_id;
   if (!ownerId) { return; }
-  const owner = (await db.getUser(ownerId))!.loginEmail!.toLowerCase();
+  // The owner by account, not by address: Grist refuses her own access under any of hers
   const rows: { email: string, read_only: boolean, removed: boolean }[] = await m.query(
-    `SELECT email, read_only, removed FROM twake_source_members WHERE source_kind = 'shared_drive' AND source_id = $1`,
-    [sharingId]);
-  const users = Object.fromEntries(rows.filter((r) => r.email !== owner)
-    .map((r) => [r.email, !on || r.removed ? null : r.read_only ? "viewers" as const : "editors" as const]));
-  if (!Object.keys(users).length) { return; }
-  db.unwrapQueryResult(await db.updateWorkspacePermissions({ userId: ownerId }, workspaceId, { users }));
+    `SELECT email, read_only, removed FROM twake_source_members WHERE source_kind = 'shared_drive' AND source_id = $1
+       AND email NOT IN (SELECT email FROM logins WHERE user_id = $2)`, [sharingId, ownerId]);
+  const users = rows.map((r): [string, "viewers" | "editors" | null] =>
+    [r.email, !on || r.removed ? null : r.read_only ? "viewers" : "editors"]);
+  const change = async (some: typeof users) => {
+    if (!some.length) { return; }
+    db.unwrapQueryResult(await db.updateWorkspacePermissions({ userId: ownerId }, workspaceId,
+      { users: Object.fromEntries(some) }));
+  };
+  // Removals apart: Grist refuses a whole call, and a refused addition must not keep a removal from being made
+  await change(users.filter(([, role]) => !role));
+  const kept = users.filter(([, role]) => role);
+  try {
+    await change(kept);
+  } catch (err) {
+    if ((err as ApiError).status !== 403) { throw err; }
+    // One by one, so that the role of who is already a direct user still changes
+    for (const one of kept) {
+      await change([one]).catch((e: ApiError) => {
+        if (e.status !== 403) { throw e; }
+        log.warn(`twake: drive ${sharingId}: a member is not listed on workspace ${workspaceId}: ${e.message}`);
+      });
+    }
+  }
 }
 
 /**

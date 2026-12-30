@@ -40,7 +40,7 @@ Grist keeps the claims listed in `GRIST_IDP_EXTRA_PROPS` (`sub,workplaceFqdn,org
 
 Before deploying an image with `/twake-service/`, change the ingress so that it does not publish `/twake-service/`. While the old image still runs, keep `/twake/` hidden too, then publish `/twake/` once the new image is up.
 
-Set `GRIST_DEFAULT_EMAIL=admin@twake.app`, an account nobody signs in with, which owns every site. Set `GRIST_ORG_CREATION_ANYONE=false` and `GRIST_PERSONAL_ORGS=true`: only the side service makes team sites, and a personal account keeps her personal site. Leave `GRIST_SINGLE_ORG` unset.
+Set `GRIST_DEFAULT_EMAIL=admin@twake.app`, an account nobody signs in with, which owns every site. Set `GRIST_ORG_CREATION_ANYONE=false` and `GRIST_PERSONAL_ORGS=true`: only the side service makes team sites, and a personal account keeps her personal site. Leave `GRIST_SINGLE_ORG` unset, and `GRIST_DEFAULT_PRODUCT` at `Free`, the server default: with a product that limits workspace sharing, a drive without organization only loses its listing for its members.
 
 ## Front
 

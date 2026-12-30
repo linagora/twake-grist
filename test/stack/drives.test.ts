@@ -871,7 +871,7 @@ const erinsSite = async () => {
   /** The direct users of a workspace of erin, herself apart: the teams of a drive do not show there */
   const direct = async (id: number) => Object.fromEntries((await request(`/workspaces/${id}/access`)).users
     .filter((u: any) => u.access && u.email !== ERIN).map((u: any) => [u.email, u.access]));
-  return { request, direct };
+  return { who: erin, request, direct };
 };
 /** The workspaces bob is listed in his own personal site, by id */
 const listedToBob = async () => Object.fromEntries((await bob
@@ -1027,4 +1027,48 @@ test("a root back from the trash told late about an earlier drive finds nothing 
   await membersOfDrive(`${name}-again`, 4, [ALICE, BOB]);
   assert.deepEqual(await restore(name, 3), { status: 410, body: { reason: "purged" } });
   assert.equal((await api(bob, "GET", `/api/workspaces/${id}`)).body.access, "editors");
+});
+
+test("a personal site that refuses to share its workspace keeps the teams, the lower roles and the removals", async () => {
+  const name = `refusing-${run}`;
+  const erin = await erinsSite();
+  const id = (await solo(name, 1)).body.workspace_id;
+  await membersOfDrive(name, 1, [ERIN, BOB]);
+  const doc = await erin.request(`/workspaces/${id}/docs`, { name });
+  const db = database();
+  // Not the default product: an installation may set one that limits workspace sharing, as `personalFree` does
+  const plan = (product: string) => db.run(`UPDATE billing_accounts SET product_id =
+    (SELECT id FROM products WHERE name = '${product}') WHERE id = (SELECT o.billing_account_id FROM workspaces w
+      JOIN orgs o ON o.id = w.org_id WHERE w.id = ${id})`);
+  try {
+    await plan("personalFree");
+    assert.equal((await admin("PUT", "/grants/members/", { source_kind: "shared_drive", source_id: name, as_of: at(2),
+      members: [{ email: ERIN }, { email: BOB, read_only: true }, { email: ALICE }] })).status, 200);
+    assert.deepEqual(await erin.direct(id), { [BOB]: "viewers" });
+    assert.equal((await docOf(alice, doc))?.access, "editors");
+    assert.equal((await changes(name, 3, { add: [`late-${run}@grist-drive.test`], remove: [BOB] })).status, 200);
+    assert.deepEqual(await erin.direct(id), {});
+    assert.equal(await docOf(bob, doc), null);
+    assert.equal((await solo(name, 4)).status, 200);
+  } finally {
+    await plan("Free");
+    db.close();
+  }
+});
+
+test("the owner of a drive listed at another e-mail of her account does not stop its members", async () => {
+  const name = `alias-${run}`;
+  const alias = `erin-${run}@alias.test`;
+  const erin = await erinsSite();
+  const id = (await solo(name, 1)).body.workspace_id;
+  const db = database();
+  try {
+    await db.run(`INSERT INTO logins (user_id, email, display_email)
+      SELECT user_id, '${alias}', '${alias}' FROM logins WHERE email = '${ERIN}'`);
+    assert.equal((await membersOfDrive(name, 1, [alias, BOB])).status, 200);
+  } finally {
+    await db.run(`DELETE FROM logins WHERE email = '${alias}'`);
+    db.close();
+  }
+  assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
 });
