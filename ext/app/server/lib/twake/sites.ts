@@ -29,6 +29,8 @@ async function installationAccount(db: HomeDBManager) {
 }
 
 export async function siteOf(db: HomeDBManager, organizationId: string): Promise<Site | null> {
+  // An account option may hold one, which a text of Postgres cannot: no site has it
+  if (organizationId.includes("\u0000")) { return null; }
   const rows: { org_id: number, domain: string, deleted_at: Date | null }[] = await db.connection.query(
     `SELECT s.org_id, o.domain, s.deleted_at FROM twake_sites s JOIN orgs o ON o.id = s.org_id
       WHERE s.organization_id = $1`, [organizationId]);
