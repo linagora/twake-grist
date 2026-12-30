@@ -78,19 +78,20 @@ async function siteOfDrive(db: HomeDBManager, organizationId: string | null, own
 /**
  * The workspace a root shared again keeps: the one of an earlier drive of the same root and owner that is not destroyed
  * (restored from the trash, then shared again). Its old drive becomes a tombstone, so that a late event about it leaves
- * the workspace to the new drive.
+ * the workspace to the new drive. An old drive not revoked yet stopped all the same, its removal still to come: the
+ * workspace first goes back to its owner alone, as that removal would have done.
  */
 async function takeWorkspaceOfRoot(db: HomeDBManager, m: EntityManager, instance: string, rootId: string,
                                    sharingId: string, name: string): Promise<number | null> {
-  const rows: { sharing_id: string, workspace_id: number }[] = await m.query(
-    `SELECT sharing_id, workspace_id FROM twake_drives WHERE owner_instance = $1 AND root_id = $2 AND sharing_id <> $3
+  const rows: (DriveRow & { workspace_id: number })[] = await m.query(
+    `SELECT * FROM twake_drives WHERE owner_instance = $1 AND root_id = $2 AND sharing_id <> $3
       AND state <> 'destroyed' AND workspace_id IS NOT NULL ORDER BY at DESC LIMIT 1`, [instance, rootId, sharingId]);
   const old = rows[0];
   const actor = old ? await actorOf(db, old.workspace_id) : null;
   if (!old || !actor) { return null; }
   db.unwrapQueryResult(await db.undeleteWorkspace({ userId: actor }, old.workspace_id));
   db.unwrapQueryResult(await db.updateWorkspace({ userId: actor }, old.workspace_id, { name }));
-  await attachDriveTeams(m, old.workspace_id, old.sharing_id, false);
+  if (old.state !== "revoked") { await keepForOwner(db, m, old, old.workspace_id); }
   await m.query(`UPDATE twake_drives SET workspace_id = NULL, state = 'removed' WHERE sharing_id = $1`, [old.sharing_id]);
   return old.workspace_id;
 }
