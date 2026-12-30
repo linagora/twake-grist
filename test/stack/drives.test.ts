@@ -1013,3 +1013,18 @@ test("a document Grist does not let into a drive of another site goes with the d
   assert.deepEqual((await remove(from, 31, true)).body, { state: "destroyed" });
   assert.equal(await docOf(alice, doc), null);
 });
+
+test("a root back from the trash told late about an earlier drive finds nothing to restore", async () => {
+  const name = `late-restore-${run}`;
+  const id = (await drive(name, 1)).body.workspace_id;
+  await membersOfDrive(name, 1, [ALICE]);
+  await remove(name, 2);
+  const again = await admin("PUT", `/drives/${name}-again/`, {
+    instance: `https://${INSTANCE("alice")}/`, organization_id: ACME, owner_email: ALICE, name, root_id: `${name}-root`,
+    at: at(4),
+  });
+  assert.equal(again.body.workspace_id, id);
+  await membersOfDrive(`${name}-again`, 4, [ALICE, BOB]);
+  assert.deepEqual(await restore(name, 3), { status: 410, body: { reason: "purged" } });
+  assert.equal((await api(bob, "GET", `/api/workspaces/${id}`)).body.access, "editors");
+});
