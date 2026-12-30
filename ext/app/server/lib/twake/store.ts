@@ -102,6 +102,12 @@ const TABLES = [
   "ALTER TABLE twake_drives ADD COLUMN IF NOT EXISTS made_at timestamptz",
   // A drive of an organization, which no person owns. NULL on a removal left before any workspace
   "ALTER TABLE twake_drives ADD COLUMN IF NOT EXISTS of_organization boolean",
+  // The documents of an ended organization drive whose forms are still to unpublish, by the drive whose event does it
+  `CREATE TABLE IF NOT EXISTS twake_forms_to_close (
+    sharing_id varchar NOT NULL,
+    doc_id varchar NOT NULL,
+    PRIMARY KEY (sharing_id, doc_id)
+  )`,
 ];
 
 /** How far ahead of the clock of Grist a date of the side service may be */

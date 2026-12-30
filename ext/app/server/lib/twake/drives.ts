@@ -1,5 +1,8 @@
 import { ApiError } from "app/common/ApiError";
+import { UserAction } from "app/common/DocActions";
+import { safeJsonParse } from "app/common/gutil";
 import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
+import { makeExceptionalDocSession } from "app/server/lib/DocSession";
 import { expressWrap } from "app/server/lib/expressWrap";
 import { GristServer } from "app/server/lib/GristServer";
 import log from "app/server/lib/log";
@@ -128,6 +131,13 @@ export async function syncDriveWorkspace(db: HomeDBManager, sharingId: string) {
  * any other drive names its owner by owner_email or by its instance.
  */
 async function keepForOwner(db: HomeDBManager, m: EntityManager, drive: DriveRow, workspaceId: number) {
+  if (drive.of_organization) {
+    // Read in the home database, which Grist keeps in step with the shares of each document; unpublished by `closeForms`,
+    // which reads the document itself. As text: Postgres reads no field of a json value holding a \u0000
+    await m.query(`INSERT INTO twake_forms_to_close (sharing_id, doc_id) SELECT DISTINCT $1::varchar, s.doc_id FROM shares s
+        JOIN docs d ON d.id = s.doc_id WHERE d.workspace_id = $2 AND d.trunk_id IS NULL
+        AND s.options::text ~ '"publish"\\s*:\\s*true' ON CONFLICT DO NOTHING`, [drive.sharing_id, workspaceId]);
+  }
   await attachDriveTeams(m, workspaceId, drive.sharing_id, false);
   await shareWithMembers(db, m, drive.sharing_id, workspaceId, false);
   const site = await siteOwnerOf(db, workspaceId);
@@ -156,10 +166,10 @@ async function siteOfDrive(db: HomeDBManager, organizationId: string | null, own
  * The workspace a root shared again keeps: the one of an earlier drive of the same root and owner that is not destroyed
  * (restored from the trash, then shared again). Its old drive becomes a tombstone, so that a late event about it leaves
  * the workspace to the new drive. An old drive not revoked yet stopped all the same, its removal still to come: the
- * workspace first goes back to its owner alone, as that removal would have done.
+ * workspace first goes back to its owner alone, as that removal would have done. Gives the workspace and the old drive.
  */
 async function takeWorkspaceOfRoot(db: HomeDBManager, m: EntityManager, instance: string, rootId: string,
-                                   sharingId: string, name: string): Promise<number | null> {
+                                   sharingId: string, name: string): Promise<{ id: number, from: string } | null> {
   const rows: (DriveRow & { workspace_id: number })[] = await m.query(
     `SELECT * FROM twake_drives WHERE owner_instance = $1 AND root_id = $2 AND sharing_id <> $3
       AND state <> 'destroyed' AND workspace_id IS NOT NULL ORDER BY at DESC LIMIT 1`, [instance, rootId, sharingId]);
@@ -170,7 +180,7 @@ async function takeWorkspaceOfRoot(db: HomeDBManager, m: EntityManager, instance
   db.unwrapQueryResult(await db.updateWorkspace({ userId: actor }, old.workspace_id, { name }));
   if (old.state !== "revoked") { await keepForOwner(db, m, old, old.workspace_id); }
   await m.query(`UPDATE twake_drives SET workspace_id = NULL, state = 'removed' WHERE sharing_id = $1`, [old.sharing_id]);
-  return old.workspace_id;
+  return { id: old.workspace_id, from: old.sharing_id };
 }
 
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
@@ -182,8 +192,51 @@ function requireOwner(known: DriveRow | null, instance: string) {
   }
 }
 
+/** Unpublishes every form of a document, as Unpublish does it in Grist: a person who edits it may publish it again */
+async function unpublishForms(gristServer: GristServer, docId: string) {
+  const session = makeExceptionalDocSession("system");
+  const doc = await gristServer.getDocManager().fetchDoc(session, docId);
+  const meta = await doc.fetchMetaTables(session);
+  const unpublished = (tableId: "_grist_Views_section" | "_grist_Shares", colId: string): UserAction[] => {
+    const [, , ids, values] = meta[tableId];
+    return ids.flatMap((id, i) => {
+      const options = safeJsonParse(String(values[colId][i] ?? ""), {});
+      return options?.publish ? [["UpdateRecord", tableId, id, { [colId]: JSON.stringify({ ...options, publish: false }) }]] : [];
+    });
+  };
+  const actions = [...unpublished("_grist_Views_section", "shareOptions"), ...unpublished("_grist_Shares", "options")];
+  if (actions.length) { await doc.applyUserActions(session, actions); }
+}
+
+/**
+ * The forms of the documents an event ended a drive for, once that end is committed: one document open at a time, and
+ * no transaction held while it opens. False while one is left: the replay of the event does only what is left.
+ */
+export async function closeForms(gristServer: GristServer, event: string): Promise<boolean> {
+  const db = gristServer.getHomeDBManager();
+  const due: { doc_id: string, present: boolean }[] = await db.connection.query(
+    `SELECT f.doc_id, x.id IS NOT NULL AS present FROM twake_forms_to_close f LEFT JOIN docs x ON x.id = f.doc_id
+      WHERE f.sharing_id = $1`, [event]);
+  let closed = true;
+  for (const { doc_id: docId, present } of due) {
+    try {
+      // A document deleted since has no form left, and opening it would make it again
+      if (present) { await unpublishForms(gristServer, docId); }
+      await db.connection.query(`DELETE FROM twake_forms_to_close WHERE sharing_id = $1 AND doc_id = $2`, [event, docId]);
+    } catch (err) {
+      closed = false;
+      log.warn(`twake: drive ${event}: the forms of ${docId} are still published: ${(err as Error).message}`);
+    }
+  }
+  return closed;
+}
+
 export function addDriveEndpoints(gristServer: GristServer, app: express.Express, admin: express.RequestHandler[]) {
   const db = () => gristServer.getHomeDBManager();
+  // The end of a drive is kept whatever its forms do: a form left published makes an error, for the event to come again
+  const answer = async (res: express.Response, sharingId: string, status: number, body: unknown) =>
+    await closeForms(gristServer, sharingId) ? res.status(status).json(body) :
+      res.status(503).json({ reason: "forms_pending" });
 
   // The workspace of a drive, made, or renamed by a newer state of the drive; nothing for a drive removed
   app.put("/twake-service/drives/:sharingId/", ...admin, expressWrap(async (req, res) => {
@@ -194,6 +247,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     if (!instance || !rootId) { throw new ApiError("instance and root_id are required", 400); }
     const name = text(req.body?.name) || sharingId;
     const orgDrive = orgDriveParam(req.body?.org_drive);
+    let ended: string | null = null;
     const result = await inTransaction(db(), async (m) => {
       const recorded = await lockedDrive(m, sharingId);
       // A tombstone left by another instance, before any workspace, does not stop the drive of its owner
@@ -217,7 +271,9 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
         const site = await siteOfDrive(db(), text(req.body?.organization_id) || null, text(req.body?.owner_email) || null);
         if (!site) { return null; }
         // Made on another connection of the pool, committed before the teams are posed in its groups
-        workspaceId = await takeWorkspaceOfRoot(db(), m, instance, rootId, sharingId, name) ??
+        const taken = await takeWorkspaceOfRoot(db(), m, instance, rootId, sharingId, name);
+        ended = taken?.from ?? null;
+        workspaceId = taken?.id ??
           db().unwrapQueryResult(await db().addWorkspace({ userId: site.userId }, site.orgId, { name })).id;
       } else if (step.action === "rename" && workspaceId) {
         const actor = await actorOf(db(), workspaceId);
@@ -241,6 +297,10 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     if (body.state === "live" && body.workspace_id) {
       await syncDriveWorkspace(db(), sharingId);
       await adoptPendingDocs(db(), sharingId);
+    }
+    // The new drive does not wait on the forms of the old one: what is left is done by the next end the old one is told
+    if (ended) {
+      await closeForms(gristServer, ended).catch((e) => log.warn(`twake: drive ${ended}: forms left: ${e.message}`));
     }
     res.status(created ? 201 : 200).json(body);
   }));
@@ -303,7 +363,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       }
       return step.state;
     });
-    res.json({ state });
+    await answer(res, sharingId, 200, { state });
   }));
 
   /** The drive is renamed: its workspace takes the new name, if newer than what Grist knows of the drive */
@@ -361,7 +421,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       }
       return { status: 200, body: { state: step.state } };
     });
-    res.status(result.status).json(result.body);
+    await answer(res, sharingId, result.status, result.body);
   }));
 }
 
