@@ -202,3 +202,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: the events of a drive are retried and arrive out of order, and the late removal changes nothing any more.
 - Scope: the restore route and the creation of a drive on a root Grist already knows.
+
+## 2026-12-30, [Product] A document its creator cannot have back follows it into the other drive
+
+- Decision: superseding, for this case only, the Scope of "A document moved out of a drive leaves its workspace" and, in "A document enters or leaves a drive workspace under its lock" (both 2026-12-29), that only the creator moves a document in: a document moved from a drive to another, which Grist cannot move back to its creator, goes to the workspace of the drive it enters, moved by the account that owns that workspace.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: left in the workspace of the drive it came from, it would be deleted with that drive, while the members of the other drive use it.
+- Scope: a creator who can have the document back still gets it in her personal site. The document stays in the old workspace, cut from it, when the drive it enters has no live workspace at that moment, or has one in a site whose owner Grist does not let move it; nothing tries again later.
