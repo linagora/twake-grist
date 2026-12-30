@@ -195,3 +195,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO), 2026-12-30
 - Why: Docs refuses this move to the owner of the drive and to its editors. An owner named explicitly on the document may move it in Docs and not here.
 - Scope: moves made by a person. In the drive of an organization nobody acts, as before.
+
+## 2026-12-30, [Product] A drive whose removal is late stops when Grist learns of it
+
+- Decision: completing the decisions of 2026-12-25, when an event that can only follow the removal of a drive comes first, the workspace goes back to the owner alone at once: a newer `drive.restored` on a live drive revokes it, and a new drive on the same root takes the workspace after giving it back to the owner, unless the old drive is already revoked.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: the events of a drive are retried and arrive out of order, and the late removal changes nothing any more.
+- Scope: the restore route and the creation of a drive on a root Grist already knows.
