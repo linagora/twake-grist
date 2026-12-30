@@ -1172,10 +1172,13 @@ test("a drive is as old as its earliest state, whenever it comes", async () => {
  * A drive in the site of acme, recorded without owner_email, with a document made by each of its two members. It lies on
  * the organization instance (slug: the id of the organization) unless `owner` is a person.
  */
-const orgDrive = async (name: string, owner = ACME) => {
-  const made = await admin("PUT", `/drives/${name}/`, {
-    instance: `https://${INSTANCE(owner)}/`, organization_id: ACME, name, root_id: `${name}-root`, at: at(1),
+const orgDrive = async (name: string, owner = ACME, orgDriveField?: unknown) => {
+  // The state of the drive as the side service gives it, with the `org_drive` of the stack when it sends it
+  const state = (s: number, field?: unknown) => admin("PUT", `/drives/${name}/`, {
+    instance: `https://${INSTANCE(owner)}/`, organization_id: ACME, name, root_id: `${name}-root`, at: at(s),
+    org_drive: field,
   });
+  const made = await state(1, orgDriveField);
   assert.equal(made.status, 201, JSON.stringify(made.body));
   await membersOfDrive(name, 1, [ALICE, BOB]);
   const ws = made.body.workspace_id as number;
@@ -1188,6 +1191,10 @@ const orgDrive = async (name: string, owner = ACME) => {
   return {
     ws,
     docs,
+    stated: (s: number, field?: unknown) => ok(state(s, field)),
+    // The end of a drive as its state tells it: the removal carries the kind too, after the emptied list
+    ended: (s: number, field: boolean) => ok(admin("POST", `/drives/${name}/remove`,
+      { instance: `https://${INSTANCE(owner)}/`, at: at(s), reason: "revoked", org_drive: field })),
     revoked: (s: number) => ok(remove(name, s, false, owner, "revoked")),
     trashed: (s: number) => ok(remove(name, s, false, owner)),
     destroyed: (s: number) => ok(remove(name, s, true, owner)),
@@ -1205,7 +1212,7 @@ const orgDrive = async (name: string, owner = ACME) => {
   };
 };
 
-/** What Grist records of the kind of a drive: "t" of an organization, "f" of a person, "" unknown */
+/** What Grist records of the kind of a drive: "t" of an organization, "f" of a person */
 const kindOf = async (name: string) => {
   const db = database();
   try {
@@ -1343,6 +1350,56 @@ test("a member who leaves a drive still shared loses what she made, though its o
     { source_kind: "shared_drive", source_id: name, at: at(2), remove: [{ email: BOB }] })).status, 200);
   assert.equal(await docOf(bob, d.docs[1]), null);
   assert.equal((await docOf(alice, d.docs[0]))?.access, "owners");
+});
+
+/** Alice owns the document she made */
+const assertAliceOwns = async (docs: string[]) => assert.equal((await docOf(alice, docs[0]))?.access, "owners");
+
+test("the org_drive of the stack gives the kind of a drive, whatever its instance says", async () => {
+  // Read: an organization, on an instance that does not look like one
+  const read = await orgDrive(`field-org-${run}`, "alice", true);
+  assert.equal(await kindOf(`field-org-${run}`), "t");
+  await read.revoked(2);
+  await assertNobodyReaches(read.docs);
+  // Contradiction, at the creation and after a derived kind: a person, on the organization instance
+  for (const name of [`field-person-${run}`, `field-corrected-${run}`]) {
+    const made = name.startsWith("field-person");
+    const d = await orgDrive(name, ACME, made ? false : undefined);
+    assert.equal(await kindOf(name), made ? "f" : "t");
+    await d.stated(2, false);
+    assert.equal(await kindOf(name), "f");
+    await d.revoked(3);
+    await assertAliceOwns(d.docs);
+  }
+});
+
+test("without org_drive, the kind is derived from the instance when the drive is made", async () => {
+  await orgDrive(`derived-org-${run}`);
+  assert.equal(await kindOf(`derived-org-${run}`), "t");
+  await orgDrive(`derived-person-${run}`, "alice");
+  assert.equal(await kindOf(`derived-person-${run}`), "f");
+});
+
+test("an org_drive that is not a boolean is refused", async () => {
+  const name = `malformed-${run}`;
+  await orgDrive(name);
+  const sent = { instance: `https://${INSTANCE(ACME)}/`, at: at(2) };
+  for (const org_drive of ["yes", null]) {
+    assert.equal((await admin("PUT", `/drives/${name}/`,
+      { ...sent, organization_id: ACME, name, root_id: `${name}-root`, org_drive })).status, 400);
+    assert.equal((await admin("POST", `/drives/${name}/remove`, { ...sent, reason: "revoked", org_drive })).status, 400);
+  }
+  assert.equal(await kindOf(name), "t");
+  assert.equal((await admin("GET", `/drives/${name}/`)).body.state, "live");
+});
+
+test("an ended state carries the kind of the drive to its removal", async () => {
+  const name = `ended-stated-${run}`;
+  const d = await orgDrive(name, "alice");
+  await d.emptied(2);
+  await d.ended(3, true);
+  await assertNobodyReaches(d.docs);
+  assert.equal(await kindOf(name), "t");
 });
 
 test("an empty list of members does not end an organization drive", async () => {
