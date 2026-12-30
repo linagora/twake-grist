@@ -207,7 +207,7 @@ export async function ownerIdOf(db: HomeDBManager, docId: string): Promise<numbe
 // The options of the user u, to query in SQL. Postgres reads no field of a json value holding an escape it cannot
 // turn into text: those read as U+FFFD. An escaped valid surrogate pair reads as U+FFFD too; JSON.stringify never
 // writes one
-const OPTIONS =
+export const OPTIONS =
   "regexp_replace(u.options::text, '\\\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2})', '\\\\ufffd', 'g')::jsonb";
 
 /** The ids, sub, instance and e-mail of people of Grist, by id. */
