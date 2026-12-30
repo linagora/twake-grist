@@ -57,6 +57,9 @@ const TABLES = [
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (doc_id, source_kind, source_id)
   )`,
+  // The members of the source a grant was last reported with, and the date of the list or of the event that did
+  "ALTER TABLE twake_grants ADD COLUMN IF NOT EXISTS reported_members varchar",
+  "ALTER TABLE twake_grants ADD COLUMN IF NOT EXISTS reported_at timestamptz",
 ];
 
 export async function ensureTables(db: HomeDBManager) {

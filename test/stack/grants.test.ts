@@ -80,6 +80,46 @@ test("an older list changes nothing; on the route of the grant it is refused", a
   assert.equal(refused.status, 409);
 });
 
+test("a full list is reported on the documents whose members it changes, and again when delivered again", async () => {
+  const drive = `${DRIVE}-reports`;
+  const source = { source_kind: "shared_drive", source_id: drive };
+  const join = async (name: string) => {
+    const key = `${INSTANCE("alice")}:${drive}-${name}`;
+    const id = (await admin("POST", `/documents/${docId}/copies/`, { key, owner_instance: INSTANCE("alice") })).body.id;
+    assert.equal((await admin("POST", `/documents/${id}/grants/`, {
+      ...source, copy_key: key, name: "Reports", owner_instance: ACME, role: "editor", as_of: new Date().toISOString(),
+    })).status, 201);
+    return id as string;
+  };
+  const reports = async (as_of: string, ...list: [string, boolean][]) =>
+    (await admin("PUT", "/grants/members/", { ...source, members: members(...list), as_of })).body.documents;
+  const ids = (documents: any[]) => documents.map((d) => d.document_id).sort();
+  const both: [string, boolean][] = [["frank", false], ["gina", true]];
+
+  const first = await join("first");
+  assert.deepEqual(ids(await reports("2026-12-10T12:00:00Z", ...both)), [first]);
+  assert.deepEqual(await reports("2026-12-10T12:01:00Z", ...both), []);
+
+  // A document that joins the drive since is reported alone
+  const second = await join("second");
+  assert.deepEqual(ids(await reports("2026-12-10T12:02:00Z", ...both)), [second]);
+  assert.deepEqual(ids(await reports("2026-12-10T12:02:00Z", ...both)), [second]);
+
+  // A list delivered again names the members it removed again
+  for (let i = 0; i < 2; i++) {
+    const documents = await reports("2026-12-10T12:03:00Z", ["frank", false]);
+    assert.deepEqual(ids(documents), [first, second].sort());
+    assert.deepEqual(documents.map((d: any) => d.removed.map((p: any) => p.sub)), [["gina"], ["gina"]]);
+  }
+
+  // What a member event reported is not reported again by the list that follows
+  const added = await admin("POST", "/grants/members/", {
+    ...source, add: members(["gina", true]), remove: [], at: "2026-12-10T12:04:00Z",
+  });
+  assert.equal(added.body.documents.length, 2);
+  assert.deepEqual(await reports("2026-12-10T12:05:00Z", ...both), []);
+});
+
 test("a source is a shared drive or a group with an id, a grant is named by its id", async () => {
   for (const source of [{}, { source_kind: "team", source_id: DRIVE }, { source_kind: "shared_drive", source_id: " " }]) {
     assert.equal((await admin("POST", "/grants/members/", { ...source, add: [], remove: [] })).status, 400, JSON.stringify(source));
