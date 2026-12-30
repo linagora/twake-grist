@@ -329,8 +329,8 @@ export async function syncInstance(db: HomeDBManager, instance: string) {
 
 /**
  * The rows that stand for the member an item names. A member of a shared drive is recognised by her instance first,
- * then by her e-mail, which never joins two instances: it may have been given to another person since. A group names
- * its members by e-mail.
+ * then by her e-mail, which never joins two instances: it is unique, so told on another instance it is the same person,
+ * who changed instance. A group names its members by e-mail.
  */
 function memberRows(kind: string, rows: MemberRow[], item: { email: string, workplace_fqdn: string },
   adding: boolean): MemberRow[] {
