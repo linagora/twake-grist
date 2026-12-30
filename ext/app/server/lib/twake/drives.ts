@@ -49,12 +49,43 @@ async function saveDrive(m: EntityManager, row: DriveRow) {
 }
 
 /**
+ * Grist lists a workspace of a personal site to its direct users only, not through teams: there, the members of a drive
+ * are also direct users of its workspace, or all taken off it when `on` is false. The owner of the site keeps her role.
+ */
+async function shareWithMembers(db: HomeDBManager, m: EntityManager, sharingId: string, workspaceId: number,
+                                on: boolean) {
+  const ownerId = (await siteOwnerOf(db, workspaceId))?.owner_id;
+  if (!ownerId) { return; }
+  const owner = (await db.getUser(ownerId))!.loginEmail!.toLowerCase();
+  const rows: { email: string, read_only: boolean, removed: boolean }[] = await m.query(
+    `SELECT email, read_only, removed FROM twake_source_members WHERE source_kind = 'shared_drive' AND source_id = $1`,
+    [sharingId]);
+  const users = Object.fromEntries(rows.filter((r) => r.email !== owner)
+    .map((r) => [r.email, !on || r.removed ? null : r.read_only ? "viewers" as const : "editors" as const]));
+  if (!Object.keys(users).length) { return; }
+  db.unwrapQueryResult(await db.updateWorkspacePermissions({ userId: ownerId }, workspaceId, { users }));
+}
+
+/**
+ * Brings the direct users of the workspace of a live drive in step with its members. After what writes the members is
+ * committed: Grist writes the accesses on a connection of its own.
+ */
+export async function syncDriveWorkspace(db: HomeDBManager, sharingId: string) {
+  await db.connection.transaction(async (m) => {
+    const drive = await lockedDrive(m, sharingId);
+    if (drive?.state !== "live" || !drive.workspace_id) { return; }
+    await shareWithMembers(db, m, sharingId, drive.workspace_id, true);
+  });
+}
+
+/**
  * The workspace of a drive no longer shared stays with the owner of the drive alone: the teams of the drive leave it,
  * in a team site she gets it as an owner by her own e-mail, as she owns it in her personal site, and the others lose
  * their own access to its documents.
  */
 async function keepForOwner(db: HomeDBManager, m: EntityManager, drive: DriveRow, workspaceId: number) {
   await attachDriveTeams(m, workspaceId, drive.sharing_id, false);
+  await shareWithMembers(db, m, drive.sharing_id, workspaceId, false);
   const site = await siteOwnerOf(db, workspaceId);
   if (site && site.owner_id === null && drive.owner_email) {
     db.unwrapQueryResult(await db.updateWorkspacePermissions({ userId: (await installationAccount(db)).id }, workspaceId,
@@ -142,6 +173,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     if (!result) { return res.status(404).json({ reason: "no_site" }); }
     const { created, ...body } = result;
     if (body.state === "live" && body.workspace_id) {
+      await syncDriveWorkspace(db(), sharingId);
       await adoptPendingDocs(db(), sharingId);
     }
     res.status(created ? 201 : 200).json(body);
@@ -177,6 +209,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       if (step.action === "keep" && actor) {
         await keepForOwner(db(), m, known!, workspaceId!);
       } else if (step.action === "trash" && actor) {
+        await shareWithMembers(db(), m, sharingId, workspaceId!, false);
         db().unwrapQueryResult(await db().softDeleteWorkspace({ userId: actor }, workspaceId!));
       } else if (step.action === "delete" && actor) {
         await (await gristServer.getDoomTool()).deleteWorkspace(workspaceId!);

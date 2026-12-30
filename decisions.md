@@ -209,3 +209,11 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: left in the workspace of the drive it came from, it would be deleted with that drive, while the members of the other drive use it.
 - Scope: a creator who can have the document back still gets it in her personal site. The document stays in the old workspace, cut from it, when the drive it enters has no live workspace at that moment, or has one in a site whose owner Grist does not let move it; nothing tries again later.
+
+## 2026-12-30, [Product] The members of a drive without organization are direct users of its workspace
+
+- Decision: applying "One workspace of Grist per shared drive" (2026-12-24, decided by Crash-- (CTO)), by which the members of a drive find its workspace in their own personal site: in the personal site of an owner, the members of a drive are also direct users of its workspace, editors or viewers as their role in the drive. They are taken off when they leave the drive, when it ends and when it goes to the trash. The owner keeps her role.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO), for the means.
+- Why: Grist lists the workspaces of a personal site to its direct users only, not through teams.
+- Scope: personal sites only; this completes "the teams of the drive are its only way in" of the 2026-12-24 entry.
+- Limit: the owner sees the members as direct collaborators of the workspace and can change them until the next event about its members. A share she makes by hand on that workspace, with a member or a former member, is replaced. A drive that already has its workspace catches up at its next state. `GRIST_DEFAULT_PRODUCT` stays at `Free`, the server default: a product that limits workspace sharing makes the member events of such a drive fail.

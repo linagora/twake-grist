@@ -190,7 +190,7 @@ test("a drive without organization gets its workspace in the personal site of it
   assert.ok([403, 404].includes((await personal(erin, `/api/workspaces/${id}`)).status));
 });
 
-test("the members of a drive without organization find its workspace among those of their own site", { todo: "point 3 of the review" }, async () => {
+test("the members of a drive without organization find its workspace among those of their own site", async () => {
   // An owner new at each run: nothing but the drive ever linked her personal site to bob
   const owner = `owner-${run}@grist-drive.test`;
   const listed = `listed-${run}`;
@@ -856,4 +856,109 @@ test("a document its creator cannot have back enters the drive it moved to, and 
   assert.equal((await docOf(erin, doc))?.workspace.id, toId);
   assert.equal((await docOf(alice, doc))?.workspace.id, toId);
   assert.equal(await docOf(bob, doc), null);
+});
+
+/** A drive without organization, in the personal site of erin */
+const solo = (name: string, s: number, root = `${name}-root`) => admin("PUT", `/drives/${name}/`, {
+  instance: `https://${INSTANCE("erin")}/`, owner_email: ERIN, name, root_id: root, at: at(s),
+});
+const erinsSite = async () => {
+  const erin = new Browser();
+  await erin.login(`${GRIST}/o/docs/`, "erin");
+  const request = (path: string, body?: unknown, method = body ? "POST" : "GET") => erin.request(
+    `${GRIST}/o/docs/api${path}`, { method, headers: asGrist, body: body ? JSON.stringify(body) : undefined })
+    .then((r) => r.json() as Promise<any>);
+  /** The direct users of a workspace of erin, herself apart: the teams of a drive do not show there */
+  const direct = async (id: number) => Object.fromEntries((await request(`/workspaces/${id}/access`)).users
+    .filter((u: any) => u.access && u.email !== ERIN).map((u: any) => [u.email, u.access]));
+  return { request, direct };
+};
+/** The workspaces bob is listed in his own personal site, by id */
+const listedToBob = async () => Object.fromEntries((await bob
+  .request(`${GRIST}/o/docs/api/orgs/current/workspaces`, { headers: asGrist })
+  .then((r) => r.json() as Promise<any[]>)).map((w) => [w.id, w.access]));
+const changes = (sharingId: string, s: number, body: { add?: string[], remove?: string[] }) =>
+  admin("POST", "/grants/members/", {
+    source_kind: "shared_drive", source_id: sharingId, at: at(s),
+    add: body.add?.map((email) => ({ email })), remove: body.remove?.map((email) => ({ email })),
+  });
+const reading = (sharingId: string, s: number, readOnly: boolean) => admin("PUT", "/grants/members/", {
+  source_kind: "shared_drive", source_id: sharingId, as_of: at(s), members: [{ email: BOB, read_only: readOnly }],
+});
+
+test("a member of a drive without organization sees its workspace, and nothing else of the site of its owner", async () => {
+  const name = `only-${run}`;
+  const erin = await erinsSite();
+  const other = await erin.request("/orgs/current/workspaces", { name: `Private ${run}` });
+  const doc = await erin.request(`/workspaces/${other}/docs`, { name: `Private ${run}` });
+  const id = (await solo(name, 1)).body.workspace_id;
+  await membersOfDrive(name, 1, [ERIN, BOB, ALICE, `third-${run}@grist-drive.test`]);
+  const listed = await listedToBob();
+  assert.equal(listed[id], "editors");
+  assert.equal(Object.keys(await erin.direct(id)).length, 3);
+  assert.equal(listed[other], undefined);
+  assert.equal(await docOf(bob, doc), null);
+});
+
+test("the direct access of a member follows her role and her removal, whatever the order of the events", async () => {
+  const name = `roles-${run}`;
+  const erin = await erinsSite();
+  const id = (await solo(name, 1)).body.workspace_id;
+  await membersOfDrive(name, 1, [ERIN, BOB]);
+  assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
+  await reading(name, 2, true);
+  assert.deepEqual(await erin.direct(id), { [BOB]: "viewers" });
+  // A list read before the last one changes nothing
+  await reading(name, 1, false);
+  assert.deepEqual(await erin.direct(id), { [BOB]: "viewers" });
+  await reading(name, 3, false);
+  assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
+  await changes(name, 5, { remove: [BOB] });
+  assert.deepEqual(await erin.direct(id), {});
+  await changes(name, 4, { add: [BOB] });
+  await changes(name, 5, { remove: [BOB] });
+  assert.deepEqual(await erin.direct(id), {});
+  assert.equal((await listedToBob())[id], undefined);
+});
+
+test("the owner of a drive listed among its readers keeps her role on its workspace", async () => {
+  const name = `owner-reads-${run}`;
+  const erin = await erinsSite();
+  const id = (await solo(name, 1)).body.workspace_id;
+  assert.equal((await admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: name, as_of: at(1), members: [{ email: ERIN, read_only: true }, { email: BOB }],
+  })).status, 200);
+  assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
+  assert.equal((await erin.request(`/workspaces/${id}`)).access, "owners");
+  await membersOfDrive(name, 2, []);
+  assert.equal((await erin.request(`/workspaces/${id}`)).access, "owners");
+  assert.deepEqual(await erin.direct(id), {});
+});
+
+test("the end of a drive and its trash take the direct accesses off, and a late list of members gives none back", async () => {
+  const erin = await erinsSite();
+  for (const [name, reason] of [[`ended-${run}`, "revoked"], [`binned-${run}`, "trashed"]]) {
+    const id = (await solo(name, 1)).body.workspace_id;
+    await membersOfDrive(name, 1, [ERIN, BOB]);
+    assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
+    await remove(name, 3, false, "erin", reason);
+    assert.deepEqual(await erin.direct(id), {}, reason);
+    // Older and newer than the end, and the creation delivered again
+    await membersOfDrive(name, 2, [ERIN, BOB]);
+    await membersOfDrive(name, 4, [ERIN, BOB]);
+    await solo(name, 1);
+    assert.deepEqual(await erin.direct(id), {}, reason);
+    assert.equal((await listedToBob())[id], undefined, reason);
+  }
+});
+
+test("a drive whose members are not direct users of its workspace yet catches up at its next state", async () => {
+  const name = `catch-up-${run}`;
+  const erin = await erinsSite();
+  const id = (await solo(name, 1)).body.workspace_id;
+  await membersOfDrive(name, 1, [ERIN, BOB]);
+  await erin.request(`/workspaces/${id}/access`, { delta: { users: { [BOB]: null } } }, "PATCH");
+  assert.deepEqual(await erin.direct(id), {});
+  await solo(name, 2);
+  assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
 });
