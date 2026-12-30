@@ -214,7 +214,8 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
   /**
    * The root of a removed drive comes back from the trash of Drive: its workspace comes back out of the trash of Grist,
    * for its owner alone. The drive stays revoked, so no member comes back with it. A workspace Grist already purged
-   * cannot come back.
+   * cannot come back. On a drive still live the removal has not come yet: its owner keeps the workspace at once, as the
+   * removal is older and will change nothing.
    */
   app.post("/twake-service/drives/:sharingId/restore", ...admin, expressWrap(async (req, res) => {
     const sharingId = req.params.sharingId;
@@ -232,6 +233,11 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
         if (!actor) { return { status: 410, body: { reason: "purged" } }; }
         db().unwrapQueryResult(await db().undeleteWorkspace({ userId: actor }, known.workspace_id!));
         await keepForOwner(db(), m, known, known.workspace_id!);
+        await saveDrive(m, { ...known, state: step.state, at });
+      } else if (step.action === "keep") {
+        if (known.workspace_id && await actorOf(db(), known.workspace_id)) {
+          await keepForOwner(db(), m, known, known.workspace_id);
+        }
         await saveDrive(m, { ...known, state: step.state, at });
       } else if (step.action === "touch") {
         await saveDrive(m, { ...known, at });

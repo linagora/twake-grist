@@ -3,7 +3,8 @@
  * being active never comes back in the stack. Revoked, its root stays with its owner: the workspace stays hers, the
  * members lose it. Removed, its root is in the trash of Drive: the workspace goes to the trash of Grist, and comes back
  * out, still the owner's alone, when the root comes back, newer than the removal. Destroyed is final: an event delivered
- * after it, whatever its date, changes nothing. Two states of a live drive compare their dates, for its name.
+ * after it, whatever its date, changes nothing. Two states of a live drive compare their dates, for its name. A newer
+ * return of its root says a live drive stopped, its removal still to come: it is revoked.
  */
 
 export type DriveState = "live" | "revoked" | "removed" | "destroyed";
@@ -38,6 +39,7 @@ export function driveStep(known: { state: DriveState, at: Date } | null, event: 
       return { state: "destroyed", action: known ? "delete" : null };
     case "restore":
       if (known?.state === "removed" && newer) { return { state: "revoked", action: "restore" }; }
+      if (known?.state === "live" && newer) { return { state: "revoked", action: "keep" }; }
       // Delivered before the removal it follows: its date keeps that older removal from trashing the workspace
       if (known && newer) { return { state: known.state, action: "touch" }; }
       return same;
