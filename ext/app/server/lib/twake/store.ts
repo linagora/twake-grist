@@ -1,8 +1,18 @@
 import { ApiError } from "app/common/ApiError";
 import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { bareInstance } from "app/server/lib/twake/events";
+import { limiter } from "app/server/lib/twake/limit";
 
 import { EntityManager } from "typeorm";
+
+const inTurn = limiter(3);
+
+/**
+ * A transaction of the extension, three at a time in the process. Its body may call Grist, which takes a second
+ * connection of the pool (10 by default) while the first is held: ten at once would each wait for an eleventh.
+ */
+export const inTransaction = <T>(db: HomeDBManager, body: (m: EntityManager) => Promise<T>): Promise<T> =>
+  inTurn(() => db.connection.transaction(body));
 
 /**
  * The state of the extension, in the home database of Grist, next to its

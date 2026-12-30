@@ -9,7 +9,9 @@ import {
   actorOf, attachDriveTeams, driveOwnerEmail, grantsOf, relinkGrants, removeDocAccesses, siteOwnerOf,
 } from "app/server/lib/twake/grants";
 import { installationAccount, siteOf } from "app/server/lib/twake/sites";
-import { asOfParam, documentHomeOf, keepCreationProof, lockDocument, ownerIdOf } from "app/server/lib/twake/store";
+import {
+  asOfParam, documentHomeOf, inTransaction, keepCreationProof, lockDocument, ownerIdOf,
+} from "app/server/lib/twake/store";
 
 import { randomBytes } from "crypto";
 import * as express from "express";
@@ -90,7 +92,7 @@ async function shareWithMembers(db: HomeDBManager, m: EntityManager, sharingId: 
  * committed: Grist writes the accesses on a connection of its own.
  */
 export async function syncDriveWorkspace(db: HomeDBManager, sharingId: string) {
-  await db.connection.transaction(async (m) => {
+  await inTransaction(db, async (m) => {
     const drive = await lockedDrive(m, sharingId);
     if (drive?.state !== "live" || !drive.workspace_id) { return; }
     await shareWithMembers(db, m, sharingId, drive.workspace_id, true);
@@ -166,7 +168,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     const rootId = text(req.body?.root_id);
     if (!instance || !rootId) { throw new ApiError("instance and root_id are required", 400); }
     const name = text(req.body?.name) || sharingId;
-    const result = await db().connection.transaction(async (m) => {
+    const result = await inTransaction(db(), async (m) => {
       const recorded = await lockedDrive(m, sharingId);
       // A tombstone left by another instance, before any workspace, does not stop the drive of its owner
       const known = recorded && !recorded.workspace_id && recorded.owner_instance !== instance ? null : recorded;
@@ -231,7 +233,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     const kind = req.body?.permanent === true ? "destroy" : req.body?.reason === "trashed" ? "remove" : "revoke";
     const instance = bareInstance(text(req.body?.instance));
     if (!instance) { throw new ApiError("instance is required", 400); }
-    const state = await db().connection.transaction(async (m) => {
+    const state = await inTransaction(db(), async (m) => {
       const known = await lockedDrive(m, sharingId);
       requireOwner(known, instance);
       const step = driveStep(known, { kind, at });
@@ -268,7 +270,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     const instance = bareInstance(text(req.body?.instance));
     const name = text(req.body?.name);
     if (!instance || !name) { throw new ApiError("instance and name are required", 400); }
-    const result = await db().connection.transaction(async (m) => {
+    const result = await inTransaction(db(), async (m) => {
       const known = await lockedDrive(m, sharingId);
       if (!known) { return { status: 404, body: { reason: "no_drive" } }; }
       requireOwner(known, instance);
@@ -294,7 +296,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     const at = asOfParam(req.body?.at);
     const instance = bareInstance(text(req.body?.instance));
     if (!instance) { throw new ApiError("instance is required", 400); }
-    const result = await db().connection.transaction(async (m) => {
+    const result = await inTransaction(db(), async (m) => {
       const known = await lockedDrive(m, sharingId);
       if (!known) { return { status: 404, body: { reason: "no_drive" } }; }
       requireOwner(known, instance);
@@ -378,7 +380,7 @@ async function adoptPendingDocs(db: HomeDBManager, sharingId: string) {
     `SELECT doc_id FROM twake_grants WHERE source_kind = 'shared_drive' AND source_id = $1
       AND move_pending_at IS NOT NULL ORDER BY move_pending_at LIMIT 20`, [sharingId]);
   for (const { doc_id: docId } of pending) {
-    await db.connection.transaction(async (m) => {
+    await inTransaction(db, async (m) => {
       await lockDocument(m, docId);
       // Read again: a move out committed since the list was taken has removed the grant
       const [grant] = await grantsOf(m, { docId, kind: "shared_drive", id: sharingId });
