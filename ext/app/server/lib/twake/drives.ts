@@ -212,6 +212,12 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
         await shareWithMembers(db(), m, sharingId, workspaceId!, false);
         db().unwrapQueryResult(await db().softDeleteWorkspace({ userId: actor }, workspaceId!));
       } else if (step.action === "delete" && actor) {
+        const held: { id: string, source_id: string }[] = await m.query(
+          `SELECT x.id, g.source_id FROM docs x JOIN twake_grants g ON g.doc_id = x.id AND g.source_kind = 'shared_drive'
+            WHERE x.workspace_id = $1 AND g.source_id <> $2`, [workspaceId, sharingId]);
+        for (const doc of held) {
+          log.warn(`twake: ${doc.id} is deleted with drive ${sharingId}, while drive ${doc.source_id} holds it`);
+        }
         await (await gristServer.getDoomTool()).deleteWorkspace(workspaceId!);
       }
       if (step.action || !known) {
@@ -322,8 +328,15 @@ export async function moveIntoDrive(
   }
 }
 
+async function isLeftBehind(m: EntityManager, docId: string): Promise<boolean> {
+  const rows = await m.query(`SELECT 1 FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id
+    WHERE x.id = $1 AND NOT EXISTS (SELECT 1 FROM twake_grants g
+      WHERE g.doc_id = x.id AND g.source_kind = 'shared_drive' AND g.source_id = d.sharing_id)`, [docId]);
+  return rows.length > 0;
+}
+
 /**
- * The documents created from a drive before it had its workspace enter it. Each state of the drive takes a batch, the
+ * The documents created from a drive before it had its workspace, and those left behind by a move to it, enter it. Each state of the drive takes a batch, the
  * least recently tried first, so that one Grist refuses does not hold the others back. Their addresses stay: the open
  * route of a pointer finds a document wherever it is.
  * shortcut: 20 documents per state of a drive; a larger backlog waits for the next ones (the night pass sends one).
@@ -338,7 +351,10 @@ async function adoptPendingDocs(db: HomeDBManager, sharingId: string) {
       // Read again: a move out committed since the list was taken has removed the grant
       const [grant] = await grantsOf(m, { docId, kind: "shared_drive", id: sharingId });
       if (!grant?.move_pending_at) { return; }
-      await moveIntoDrive(db, m, docId, sharingId);
+      // In the workspace of a drive whose grant it lost, it was left behind there: its creator cannot move it
+      if (!await moveIntoDrive(db, m, docId, sharingId) && await isLeftBehind(m, docId)) {
+        await moveIntoDrive(db, m, docId, sharingId, true);
+      }
       // Also when it was already there: a move whose transaction failed left the teams of its grants off
       await relinkGrants(m, docId);
       await settlePendingMove(m, docId, sharingId);
@@ -360,30 +376,38 @@ export async function settlePendingMove(m: EntityManager, docId: string, sharing
  * elsewhere than the drive it was asked from. It goes to the personal site of its creator, moved by her. A move Grist
  * refuses (she lost the document, or has no site) takes it to the workspace of the drive it `arrived` in; without one
  * it stays there, inheriting nothing from the workspace: it belongs to its direct owners, and Grist makes the one who
- * cuts it one of them, the owner of the workspace when it had none.
- * shortcut: a drive entered that has no live workspace yet, or one in another site, does not take it, and nothing tries
- * again later.
+ * cuts it one of them, the owner of the workspace when it had none. True when it stays there while it `arrived` in a
+ * drive: its move to that drive is then due.
+ * shortcut: Grist may never let that drive take it, as one in another site.
  */
 export async function leaveDriveWorkspace(
   db: HomeDBManager, m: EntityManager, docId: string, left: (sharingId: string) => boolean, arrived?: string,
-) {
-  const rows: { sharing_id: string, created_by: number }[] = await db.connection.query(
-    `SELECT d.sharing_id, x.created_by FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id
-      WHERE x.id = $1`, [docId]);
+): Promise<boolean> {
+  const rows: { sharing_id: string, created_by: number, workspace_id: number }[] = await db.connection.query(
+    `SELECT d.sharing_id, x.created_by, x.workspace_id
+       FROM docs x JOIN twake_drives d ON d.workspace_id = x.workspace_id WHERE x.id = $1`, [docId]);
   const row = rows[0];
-  if (!row || !left(row.sharing_id)) { return; }
+  if (!row || !left(row.sharing_id)) { return false; }
+  let stays = false;
   try {
     const home = await documentHomeOf(db, row.created_by);
     db.unwrapQueryResult(await db.moveDoc({ urlId: docId, userId: row.created_by }, home));
   } catch (err) {
     log.warn(`twake: ${docId} left drive ${row.sharing_id}, its creator cannot have it back: ${(err as Error).message}`);
     if (!arrived || !await moveIntoDrive(db, m, docId, arrived, true)) {
-      const ownerId = await ownerIdOf(db, docId);
+      // Who cuts it stays its owner: the one who will move it into the drive it arrived in, when that move is due
+      // On a document already cut, the actor of the workspace may hold nothing
+      const actorId = arrived ? await actorOf(db, row.workspace_id) : null;
+      const held = actorId && await db.getDoc({ urlId: docId, userId: actorId, showAll: true })
+        .then((d) => d.access === "owners", () => false);
+      const ownerId = held ? actorId : await ownerIdOf(db, docId);
       db.unwrapQueryResult(await db.updateDocPermissions({ urlId: docId, userId: ownerId! },
         { maxInheritedRole: null }));
+      stays = Boolean(arrived);
     }
   }
   await relinkGrants(m, docId);
+  return stays;
 }
 
 /** Where the pointer of a document made in the workspace of a drive goes: the root of the drive, with a creation proof */
