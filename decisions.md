@@ -244,3 +244,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: no member owns the drive of an organization, and the messages of its end come in any order. Its workspace goes to the trash of Grist because Grist follows Drive, where the folder of a deleted drive goes to the trash.
 - Scope: a drive of a person is under the decision of 2026-12-26. The column is added at start. To go back, deploy the previous code, which ignores it, then `ALTER TABLE twake_drives DROP COLUMN IF EXISTS of_organization`.
+
+## 2026-12-30, [Architecture] The end of a drive of a person leaves its owner an access of her own
+
+- Decision: the ended state of a drive of a person lists no member and names its owner apart (`owner`, linagora/cozy-stack#5773). When the empty list takes her off the teams of the drive, she gets a direct access to the documents that carried the drive, with the role of the drive, and its workspace in a team site. This is done once: a later state gives back nothing she lost since. An `owner` named with members, or with an organization drive, is ignored.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: the drive is over, so nobody reaches a document through it, and the pointers of its folder are personal ones again.
+- Scope: drives of a person. A state without `owner`, from an older stack, is applied as before.

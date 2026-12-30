@@ -221,7 +221,7 @@ export async function removeDocAccesses(db: HomeDBManager, m: EntityManager, wor
 
 /** The members who left a drive still shared lose the documents of its workspace, those they made too */
 async function leaveDriveDocs(db: HomeDBManager, m: EntityManager, kind: string, id: string, emails: string[],
-  emptied = false) {
+  emptied = false, endedOwner?: string) {
   if (kind !== "shared_drive" || !emails.length) { return; }
   const drive: {
     workspace_id: number, owner_email: string | null, owner_instance: string | null, of_organization: boolean | null,
@@ -236,11 +236,39 @@ async function leaveDriveDocs(db: HomeDBManager, m: EntityManager, kind: string,
   // The end of a drive empties its list, its owner included: in a team site, the list is acted on once she is known.
   // The drive of an organization has none
   if (emptied && !drive[0].of_organization) {
-    ownerEmail = await driveOwnerEmail(db, drive[0]);
+    ownerEmail = endedOwner ?? await driveOwnerEmail(db, drive[0]);
     if (!ownerEmail && (await siteOwnerOf(db, drive[0].workspace_id))?.owner_id === null) { return; }
   }
   await removeDocAccesses(db, m, drive[0].workspace_id, ownerEmail, gone.map((g) => g.email));
 }
+
+/**
+ * The owner of an ended drive of a person leaves its teams with everyone, and gets by herself what she reached through
+ * them; in a team site, its workspace too.
+ */
+async function keepOwnerDocs(db: HomeDBManager, m: EntityManager, id: string, email: string) {
+  const drive: { workspace_id: number | null }[] = await m.query(
+    `SELECT workspace_id FROM twake_drives WHERE sharing_id = $1`, [id]);
+  const workspaceId = drive[0]?.workspace_id;
+  if (workspaceId && (await siteOwnerOf(db, workspaceId))?.owner_id === null) {
+    const actor = { userId: (await installationAccount(db)).id };
+    db.unwrapQueryResult(await db.updateWorkspacePermissions(actor, workspaceId, { users: { [email]: "owners" } }));
+  }
+  const grants: GrantRow[] = await m.query(
+    `SELECT * FROM twake_grants WHERE source_kind = 'shared_drive' AND source_id = $1`, [id]);
+  for (const grant of grants) {
+    const ownerId = await ownerIdOf(db, grant.doc_id);
+    if (!ownerId) { continue; }
+    const scope = { urlId: grant.doc_id, userId: ownerId, showAll: true };
+    const access = db.unwrapQueryResult(await db.getDocAccess(scope));
+    if (access.users.some(u => u.access && u.email.toLowerCase() === email)) { continue; }
+    const role = grant.role === "reader" ? "viewers" : "editors";
+    db.unwrapQueryResult(await db.updateDocPermissions(scope, { users: { [email]: role } }));
+  }
+}
+
+const isOrganizationDrive = async (m: EntityManager, id: string): Promise<boolean> => Boolean((await m.query(
+  `SELECT of_organization FROM twake_drives WHERE sharing_id = $1`, [id]))[0]?.of_organization);
 
 export interface Change { emails: string[], removed: string[] }
 
@@ -248,9 +276,10 @@ export interface Change { emails: string[], removed: string[] }
  * The complete list of the members of a source, read at `asOf`: null when a
  * newer list was already given. A member left out whose row is older is
  * removed; a row newer than `asOf` is a change made while the list was read.
+ * `owner` is named with the empty list of an ended drive of a person.
  */
 export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: string, id: string, members: Member[],
-  asOf: Date): Promise<(Change & { newlyGone: string[] }) | null> {
+  asOf: Date, owner?: Member): Promise<(Change & { newlyGone: string[] }) | null> {
   await sourceTeams(m, kind, id);
   const source = await m.query(
     `SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2 FOR UPDATE`, [kind, id]);
@@ -275,7 +304,11 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
     [kind, id, asOf]);
   await m.query(`UPDATE twake_sources SET members_as_of = $3 WHERE source_kind = $1 AND source_id = $2`, [kind, id, asOf]);
   await syncTeams(db, m, kind, id);
-  await leaveDriveDocs(db, m, kind, id, newlyGone.map((g) => g.email), !listed.size);
+  // Once: by the list that takes her off, so that a later one gives back nothing she lost since
+  const endedOwner = kind === "shared_drive" && !listed.size && owner && !(await isOrganizationDrive(m, id)) ?
+    newlyGone.map(g => g.email).find(email => email === owner.email.toLowerCase()) : undefined;
+  await leaveDriveDocs(db, m, kind, id, newlyGone.map((g) => g.email), !listed.size, endedOwner);
+  if (endedOwner) { await keepOwnerDocs(db, m, id, endedOwner); }
   return { emails: [...listed], removed: gone.map((g) => g.email), newlyGone: newlyGone.map((g) => g.email) };
 }
 
