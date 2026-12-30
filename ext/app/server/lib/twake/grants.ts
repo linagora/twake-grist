@@ -3,7 +3,7 @@ import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { accessRemoval } from "app/server/lib/twake/driveSteps";
 import { bareInstance } from "app/server/lib/twake/events";
 import { installationAccount } from "app/server/lib/twake/sites";
-import { authorIdOf, inTransaction, ownerIdOf, Person, peopleByIds } from "app/server/lib/twake/store";
+import { authorIdOf, inTransaction, OPTIONS, ownerIdOf, Person, peopleByIds } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
 import { EntityManager } from "typeorm";
@@ -169,7 +169,7 @@ const identityOf = (x: Member) => ({
  */
 async function userOfRow(m: EntityManager, kind: string,
   row: MemberRow): Promise<{ id: number, email: string } | "elsewhere" | null> {
-  const instance = "lower(u.options::jsonb -> 'ssoExtraInfo' ->> 'workplaceFqdn')";
+  const instance = `lower(${OPTIONS} -> 'ssoExtraInfo' ->> 'workplaceFqdn')`;
   const select = `SELECT u.id, l.email, ${instance} AS instance FROM users u JOIN logins l ON l.user_id = u.id WHERE `;
   const onDrive = kind === "shared_drive" && Boolean(row.workplace_fqdn);
   if (onDrive) {

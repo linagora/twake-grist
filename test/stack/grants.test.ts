@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { after, before, test } from "node:test";
 
 import { ADMIN, Browser, createFromDrive, GRIST, INSTANCE } from "./helpers.ts";
@@ -281,4 +282,33 @@ test("a document still in a drive is deleted for good by its owner", async () =>
   assert.equal((await admin("PUT", "/grants/members/", {
     source_kind: "shared_drive", source_id: drive, members: [], as_of: new Date().toISOString(),
   })).status, 200);
+});
+
+test("the members of a drive change while an account holds options Postgres reads no field of", async (t) => {
+  assert.ok([200, 201].includes((await admin("POST", "/users/", { email: "nils@example.net", sub: "sub-nils" })).status));
+  // Grist refuses such options through its routes: they are written in the database, as an older account may hold them
+  const psql = (process.env.GRIST_PSQL ??
+    "docker compose -f stack/compose.yml exec -T grist-postgres psql -U grist -d grist").split(" ");
+  const options = (value: string) => execFileSync(psql[0], [...psql.slice(1), "-qAt", "-v", "ON_ERROR_STOP=1", "-c",
+    `UPDATE users SET options = '${value}' WHERE id = (SELECT user_id FROM logins WHERE email = 'nils@example.net')`]);
+  options('{"ssoExtraInfo":{"sub":"sub-nils","organizationId":"acme\\u0000"}}');
+  t.after(() => options('{"ssoExtraInfo":{"sub":"sub-nils"}}'));
+  const other = (await createFromDrive(alice, "alice", "grants-options")).body!.id;
+  const proof = (await events.events((e) => e.data?.id === other && e.data?.placement)).find((e) => e.data?.placement)
+    .data.placement.proof;
+  const drive = `${DRIVE}-options`;
+  assert.equal((await admin("POST", `/documents/${other}/grants/`, {
+    creation_proof: proof, source_kind: "shared_drive", source_id: drive, name: "Équipe", owner_instance: ACME,
+    role: "editor", as_of: new Date().toISOString(),
+  })).status, 201);
+  const list = (uids: string[]) => admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: drive, as_of: new Date().toISOString(),
+    members: uids.map((uid) => ({ email: `${uid}@grist-drive.test`, sub: uid, workplace_fqdn: INSTANCE(uid) })),
+  });
+  const frankReads = async () => (await frank.request(`${GRIST}/o/docs/api/docs/${other}`,
+    { headers: { origin: GRIST, "x-requested-with": "XMLHttpRequest" } })).status;
+  assert.equal((await list(["frank"])).status, 200);
+  assert.equal(await frankReads(), 200);
+  assert.equal((await list([])).status, 200);
+  assert.equal(await frankReads(), 403);
 });
