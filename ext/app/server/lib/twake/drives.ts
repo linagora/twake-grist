@@ -38,10 +38,22 @@ interface DriveRow {
 
 /**
  * As the stack tests it (`IsOrganizationInstance`): the slug of an organization instance is the id of the organization.
- * shortcut: derived because no event says it, until the stack names the kind of the drive in its drive events.
+ * shortcut: stands in for `org_drive`, which only the state of a drive carries; to remove once `drive.created` has it.
  */
 const isOrganizationInstance = (instance: string, organizationId: string) =>
   instance.includes(".") && instance.split(".")[0] === organizationId;
+
+function orgDriveParam(value: unknown): boolean | undefined {
+  if (value !== undefined && typeof value !== "boolean") { throw new ApiError("org_drive is a boolean", 400); }
+  return value;
+}
+
+/** The kind the stack gives in the state of a drive wins over the recorded one, at any date: it never changes */
+async function recordStackKind(m: EntityManager, known: DriveRow | null, orgDrive: boolean | undefined) {
+  if (!known || orgDrive === undefined) { return; }
+  await m.query(`UPDATE twake_drives SET of_organization = $2 WHERE sharing_id = $1`, [known.sharing_id, orgDrive]);
+  known.of_organization = orgDrive;
+}
 
 /** One writer per drive: two deliveries of its creation must not make two workspaces */
 async function lockedDrive(m: EntityManager, sharingId: string): Promise<DriveRow | null> {
@@ -181,11 +193,13 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     const rootId = text(req.body?.root_id);
     if (!instance || !rootId) { throw new ApiError("instance and root_id are required", 400); }
     const name = text(req.body?.name) || sharingId;
+    const orgDrive = orgDriveParam(req.body?.org_drive);
     const result = await inTransaction(db(), async (m) => {
       const recorded = await lockedDrive(m, sharingId);
       // A tombstone left by another instance, before any workspace, does not stop the drive of its owner
       const known = recorded && !recorded.workspace_id && recorded.owner_instance !== instance ? null : recorded;
       requireOwner(known, instance);
+      await recordStackKind(m, known, orgDrive);
       const step = driveStep(known, { kind: "ensure", at });
       let workspaceId = known?.workspace_id ?? null;
       // Its creation may come after a later state of it: the date only moves back, and none stays none
@@ -211,9 +225,9 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       }
       if (!step.action) { return { state: step.state, workspace_id: workspaceId, created: false }; }
       if (workspaceId) { await attachDriveTeams(m, workspaceId, sharingId); }
-      // Recorded when the drive is made only
+      // Recorded when the drive is made, the word of the stack first
       const ofOrganization = step.action === "make" ?
-        isOrganizationInstance(instance, text(req.body?.organization_id)) : known?.of_organization ?? null;
+        orgDrive ?? isOrganizationInstance(instance, text(req.body?.organization_id)) : known?.of_organization ?? null;
       await saveDrive(m, { sharing_id: sharingId, workspace_id: workspaceId, owner_instance: instance, root_id: rootId,
         owner_email: text(req.body?.owner_email) || known?.owner_email || null, of_organization: ofOrganization,
         state: step.state, at });
@@ -251,9 +265,11 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     const kind = req.body?.permanent === true ? "destroy" : req.body?.reason === "trashed" ? "remove" : "revoke";
     const instance = bareInstance(text(req.body?.instance));
     if (!instance) { throw new ApiError("instance is required", 400); }
+    const orgDrive = orgDriveParam(req.body?.org_drive);
     const state = await inTransaction(db(), async (m) => {
       const known = await lockedDrive(m, sharingId);
       requireOwner(known, instance);
+      await recordStackKind(m, known, orgDrive);
       const step = driveStep(known, { kind, at });
       const workspaceId = known?.workspace_id ?? null;
       // Grist purges its trash after 30 days: a workspace already gone has nothing left to do
