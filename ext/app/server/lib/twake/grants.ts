@@ -194,8 +194,9 @@ export async function removeDocAccesses(db: HomeDBManager, m: EntityManager, wor
   // Without knowing who the owner is in a team site, taking off everyone would take her documents from her
   if (!site || (!leaving && !ownerEmail && !nobodyOwns && site.owner_id === null)) { return; }
   const actorId = (await actorOf(db, workspaceId))!;
+  // Nobody is left to close the public links of a drive nobody owns: they go with its members
   const keep = { email: ownerEmail,
-    ids: [actorId, db.getEveryoneUserId(), db.getAnonymousUserId()] };
+    ids: nobodyOwns ? [actorId] : [actorId, db.getEveryoneUserId(), db.getAnonymousUserId()] };
   const docs: { id: string }[] = await db.connection.query(
     `SELECT id FROM docs WHERE workspace_id = $1 AND trunk_id IS NULL`, [workspaceId]);
   for (const { id } of docs) {
