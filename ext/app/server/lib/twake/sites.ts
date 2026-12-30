@@ -3,7 +3,7 @@ import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { expressWrap } from "app/server/lib/expressWrap";
 import log from "app/server/lib/log";
 import { siteDomainsOf } from "app/server/lib/twake/siteNames";
-import { asOfParam } from "app/server/lib/twake/store";
+import { asOfParam, inTransaction } from "app/server/lib/twake/store";
 
 import * as express from "express";
 
@@ -56,7 +56,7 @@ export async function ensureSite(db: HomeDBManager, organizationId: string, name
   }
   let lastError = "";
   for (const domain of siteDomainsOf(organizationId)) {
-    const made = await db.connection.transaction(async (m) => {
+    const made = await inTransaction(db, async (m) => {
       const result = await db.addOrg(account, { name: name || organizationId, domain },
         { setUserAsOwner: false, useNewPlan: true }, m);
       if (result.status !== 200) { return { error: result.errMessage ?? String(result.status) }; }
@@ -117,7 +117,7 @@ async function keepMemberDate(m: { query: (sql: string, params: unknown[]) => Pr
  */
 async function writeMembers(db: HomeDBManager, site: Site, at: Date, plan: (current: Set<string>) => Changes) {
   const account = await installationAccount(db);
-  return db.connection.transaction(async (m) => {
+  return inTransaction(db, async (m) => {
     // One writer per site, so a date and its change are not interleaved with another's. The rights are written on
     // another connection of the pool: the wait is bounded, a writer that gives up is retried by the side service
     await m.query("SET LOCAL lock_timeout = '10s'");

@@ -14,8 +14,8 @@ import {
 import { Publisher } from "app/server/lib/twake/publisher";
 import { roleOf } from "app/server/lib/twake/roles";
 import {
-  allPeople, asOfParam, authorIdOf, GestureField, isCopyKeyOf, isNotStale, keepDate, lockDocument, ownerIdOf, peopleByIds,
-  Person, useCreationProof, userIdOf,
+  allPeople, asOfParam, authorIdOf, GestureField, inTransaction, isCopyKeyOf, isNotStale, keepDate, lockDocument, ownerIdOf,
+  peopleByIds, Person, useCreationProof, userIdOf,
 } from "app/server/lib/twake/store";
 
 import { randomUUID } from "crypto";
@@ -180,7 +180,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     const asOf = req.body?.as_of ? asOfParam(req.body.as_of) : null;
     const { creation_proof: proof, copy_key: key } = req.body ?? {};
     // The move date, the proof and the grant are read and written under the same lock
-    const done = await db().connection.transaction(async (m) => {
+    const done = await inTransaction(db(), async (m) => {
       await lockDocument(m, docId);
       if (asOf && !await isNotStale(m, docId, "moved_at", asOf, { newer: true })) { return 409; }
       const proven = typeof proof === "string" ? await useCreationProof(m, docId, proof) :
@@ -225,7 +225,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
     if (!found) { return res.status(404).json({ reason: "no_grant" }); }
     // The event names the members read before the removal: they are the ones whose pointers change
     const members = await teamMembersOf(db(), found);
-    await db().connection.transaction((m) => removeGrant(m, found));
+    await inTransaction(db(), (m) => removeGrant(m, found));
     await publishGrant(EVENT_TYPES.grantDeleted, found, members);
     res.status(204).end();
   }));
@@ -257,7 +257,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   app.put("/twake-service/grants/:grantId/members/", ...admin, expressWrap(async (req, res) => {
     const found = await grantById(db().connection.manager, req.params.grantId);
     if (!found) { return res.status(404).json({ reason: "no_grant" }); }
-    const change = await db().connection.transaction((m) =>
+    const change = await inTransaction(db(), (m) =>
       writeMembers(db(), m, found.source_kind, found.source_id, membersParam(req.body?.members), asOfParam(req.body?.as_of)));
     if (found.source_kind === "shared_drive") { await syncDriveWorkspace(db(), found.source_id); }
     if (!change) { return res.status(409).json({ as_of: ["A more recent list of members was already given."] }); }
@@ -268,7 +268,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   app.put("/twake-service/grants/members/", ...admin, expressWrap(async (req, res) => {
     const { kind, id } = sourceParam(req.body);
     const asOf = asOfParam(req.body?.as_of);
-    const done = await db().connection.transaction(async (m) => {
+    const done = await inTransaction(db(), async (m) => {
       const change = await writeMembers(db(), m, kind, id, membersParam(req.body?.members), asOf);
       return change && { change, grants: await grantsToReport(m, kind, id, asOf) };
     });
@@ -277,7 +277,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
   }));
   app.post("/twake-service/grants/members/", ...admin, expressWrap(async (req, res) => {
     const { kind, id } = sourceParam(req.body);
-    const change = await db().connection.transaction(async (m) => {
+    const change = await inTransaction(db(), async (m) => {
       const before = await listOf(m, kind, id);
       const done = await changeMembers(db(), m, kind, id,
         { add: membersParam(req.body?.add ?? []), remove: membersParam(req.body?.remove ?? []) }, asOfParam(req.body?.at));
@@ -369,7 +369,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
         return res.status(403).json({ reason: left ? "unproven" : "forbidden" });
       }
     }
-    const done = await db().connection.transaction(async (m) => {
+    const done = await inTransaction(db(), async (m) => {
       if (!await isNotStale(m, docId, "moved_at", asOf)) { return null; }
       // Out of the drive, out of its workspace, which the members of the drive reach: before the grant goes, so that a
       // failure keeps the move to be tried again
@@ -422,7 +422,7 @@ export function addAdminEndpoints(gristServer: GristServer, app: express.Express
       await authorIdOf(db(), instance, req.body.author_email ?? req.body.owner_email) : null;
     if (!authorId) { return res.status(403).json({ reason: "unknown_author" }); }
     const scope = { urlId: docId, userId: authorId, showAll: true };
-    const result = await db().connection.transaction(async (manager) => {
+    const result = await inTransaction(db(), async (manager) => {
       if (!await isNotStale(manager, docId, gesture.field, asOf)) { return 409; }
       let applied: QueryResult<unknown>;
       if (req.body.field === "title") {
