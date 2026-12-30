@@ -258,3 +258,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: the ended state is the first message that says who owns the drive.
 - Scope: drives of a person that are no longer live.
+
+## 2026-12-30, [Architecture] A kind told after the end of a drive is applied
+
+- Decision: a removal that says `org_drive` for a drive already revoked or in the trash takes its accesses off again, as for a drive of an organization, the workspace of a recorded `owner_email` included.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: a drive made without its kind may have been treated as one of a person at its removal.
+- Scope: `POST /twake-service/drives/:sharing_id/remove`.

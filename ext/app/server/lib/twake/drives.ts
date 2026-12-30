@@ -131,10 +131,10 @@ async function keepForOwner(db: HomeDBManager, m: EntityManager, drive: DriveRow
   await attachDriveTeams(m, workspaceId, drive.sharing_id, false);
   await shareWithMembers(db, m, drive.sharing_id, workspaceId, false);
   const site = await siteOwnerOf(db, workspaceId);
-  const recorded = drive.of_organization ? null : drive.owner_email;
-  if (site && site.owner_id === null && recorded) {
+  if (site && site.owner_id === null && drive.owner_email) {
+    // Of an organization, the one recorded before its kind was known loses it
     db.unwrapQueryResult(await db.updateWorkspacePermissions({ userId: (await installationAccount(db)).id }, workspaceId,
-      { users: { [recorded]: "owners" } }));
+      { users: { [drive.owner_email]: drive.of_organization ? null : "owners" } }));
   }
   const ownerEmail = drive.of_organization ? null : await driveOwnerEmail(db, drive);
   await removeDocAccesses(db, m, workspaceId, ownerEmail, null, Boolean(drive.of_organization));
@@ -292,6 +292,9 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
           log.warn(`twake: ${doc.id} is deleted with drive ${sharingId}, while drive ${doc.source_id} holds it`);
         }
         await (await gristServer.getDoomTool()).deleteWorkspace(workspaceId!);
+      } else if (!step.action && actor && known!.of_organization && known!.state !== "live") {
+        // Its kind may only be known after its end: taking off again gives nothing
+        await keepForOwner(db(), m, known!, workspaceId!);
       }
       if (step.action || !known) {
         await saveDrive(m, { sharing_id: sharingId, workspace_id: workspaceId, owner_instance: known?.owner_instance ?? instance,

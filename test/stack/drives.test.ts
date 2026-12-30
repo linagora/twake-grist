@@ -1521,3 +1521,23 @@ test("an owner no list ever named gets the documents of her ended drive from its
     assert.equal((await docOf(bob, doc))?.access, "viewers", removal);
   }
 });
+
+test("the kind of an organization drive that arrives after its removal takes its accesses off", async () => {
+  for (const reason of ["revoked", "trashed"] as const) {
+    const name = `late-kind-${reason}-${run}`;
+    const d = await orgDrive(name, "nobody");
+    assert.equal((await remove(name, 2, false, "nobody", reason)).status, 200);
+    await d.ended(3, true);
+    await assertNobodyReaches(d.docs);
+  }
+  // With an owner_email recorded, she had been given the workspace
+  const name = `late-kind-owner-${run}`;
+  const ws = (await drive(name, 1)).body.workspace_id;
+  await membersOfDrive(name, 1, [ALICE, BOB]);
+  const doc = (await api(bob, "POST", `/api/workspaces/${ws}/docs`, { name })).body as string;
+  assert.equal((await remove(name, 2, false, "alice", "revoked")).status, 200);
+  assert.equal((await docOf(alice, doc))?.access, "owners");
+  assert.equal((await admin("POST", `/drives/${name}/remove`,
+    { instance: `https://${INSTANCE("alice")}/`, at: at(3), reason: "revoked", org_drive: true })).status, 200);
+  await assertNobodyReaches([doc]);
+});
