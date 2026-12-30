@@ -173,6 +173,16 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       requireOwner(known, instance);
       const step = driveStep(known, { kind: "ensure", at });
       let workspaceId = known?.workspace_id ?? null;
+      // Its creation may come after a later state of it: the date only moves back, and none stays none
+      await m.query(`UPDATE twake_drives SET made_at = $2 WHERE sharing_id = $1 AND made_at > $2`, [sharingId, at]);
+      // A root goes to one drive after another: a drive told after a newer one on its root is over
+      if (step.action === "make" && (await m.query(`SELECT 1 FROM twake_drives
+          WHERE owner_instance = $1 AND root_id = $2 AND sharing_id <> $3 AND made_at >= $4`,
+      [instance, rootId, sharingId, at])).length) {
+        await saveDrive(m, { sharing_id: sharingId, workspace_id: null, owner_instance: instance, root_id: rootId,
+          owner_email: text(req.body?.owner_email) || null, state: "removed", at });
+        return { state: "removed" as const, workspace_id: null, created: false };
+      }
       if (step.action === "make") {
         const site = await siteOfDrive(db(), text(req.body?.organization_id) || null, text(req.body?.owner_email) || null);
         if (!site) { return null; }
@@ -187,6 +197,9 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       if (workspaceId) { await attachDriveTeams(m, workspaceId, sharingId); }
       await saveDrive(m, { sharing_id: sharingId, workspace_id: workspaceId, owner_instance: instance, root_id: rootId,
         owner_email: text(req.body?.owner_email) || known?.owner_email || null, state: step.state, at });
+      if (step.action === "make") {
+        await m.query(`UPDATE twake_drives SET made_at = $2 WHERE sharing_id = $1`, [sharingId, at]);
+      }
       return { state: step.state, workspace_id: workspaceId, created: step.action === "make" };
     });
     if (!result) { return res.status(404).json({ reason: "no_site" }); }

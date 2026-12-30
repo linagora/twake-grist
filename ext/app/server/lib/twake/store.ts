@@ -88,6 +88,8 @@ const TABLES = [
   "ALTER TABLE twake_drives ADD COLUMN IF NOT EXISTS owner_email varchar",
   // Set on the grant of a document created from a drive that could not go to its workspace yet
   "ALTER TABLE twake_grants ADD COLUMN IF NOT EXISTS move_pending_at timestamptz",
+  // The earliest date of the states of a drive with a workspace: unlike `at`, it stands for the age of the drive
+  "ALTER TABLE twake_drives ADD COLUMN IF NOT EXISTS made_at timestamptz",
 ];
 
 /** How far ahead of the clock of Grist a date of the side service may be */
