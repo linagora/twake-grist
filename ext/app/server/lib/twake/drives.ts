@@ -195,17 +195,26 @@ function requireOwner(known: DriveRow | null, instance: string) {
 /** Unpublishes every form of a document, as Unpublish does it in Grist: a person who edits it may publish it again */
 async function unpublishForms(gristServer: GristServer, docId: string) {
   const session = makeExceptionalDocSession("system");
-  const doc = await gristServer.getDocManager().fetchDoc(session, docId);
-  const meta = await doc.fetchMetaTables(session);
-  const unpublished = (tableId: "_grist_Views_section" | "_grist_Shares", colId: string): UserAction[] => {
-    const [, , ids, values] = meta[tableId];
-    return ids.flatMap((id, i) => {
-      const options = safeJsonParse(String(values[colId][i] ?? ""), {});
-      return options?.publish ? [["UpdateRecord", tableId, id, { [colId]: JSON.stringify({ ...options, publish: false }) }]] : [];
-    });
-  };
-  const actions = [...unpublished("_grist_Views_section", "shareOptions"), ...unpublished("_grist_Shares", "options")];
-  if (actions.length) { await doc.applyUserActions(session, actions); }
+  const docs = gristServer.getDocManager();
+  const opened = docs.getActiveDoc(docId);
+  const doc = await docs.fetchDoc(session, docId);
+  try {
+    const meta = await doc.fetchMetaTables(session);
+    const unpublished = (tableId: "_grist_Views_section" | "_grist_Shares", colId: string): UserAction[] => {
+      const [, , ids, values] = meta[tableId];
+      return ids.flatMap((id, i) => {
+        const options = safeJsonParse(String(values[colId][i] ?? ""), {});
+        return options?.publish ?
+          [["UpdateRecord", tableId, id, { [colId]: JSON.stringify({ ...options, publish: false }) }]] : [];
+      });
+    };
+    const actions = [...unpublished("_grist_Views_section", "shareOptions"), ...unpublished("_grist_Shares", "options")];
+    if (actions.length) { await doc.applyUserActions(session, actions); }
+  } finally {
+    // Else it stays loaded for its idle delay, and a drive of many documents fills the memory. Checked and muted in one
+    // tick: someone who opens it from now waits for the shutdown and loads it again, as after that delay.
+    if (!opened && doc.docClients.clientCount() === 0) { await doc.shutdown(); }
+  }
 }
 
 /**
