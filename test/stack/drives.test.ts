@@ -1072,3 +1072,28 @@ test("the owner of a drive listed at another e-mail of her account does not stop
   }
   assert.deepEqual(await erin.direct(id), { [BOB]: "editors" });
 });
+
+test("a document left in a person's drive enters another person's drive", async () => {
+  const from = `mine-${run}`;
+  const to = `theirs-${run}`;
+  const erin = await erinsSite();
+  const fromId = (await solo(from, 1)).body.workspace_id;
+  await membersOfDrive(from, 1, [ERIN, BOB]);
+  const mine = (path: string, method: string, body: unknown) => bob.request(`${GRIST}/o/docs/api${path}`,
+    { method, headers: asGrist, body: JSON.stringify(body) });
+  const doc = (await (await mine(`/workspaces/${fromId}/docs`, "POST", { name: from })).json()) as string;
+  // The owner of the drive it moves to is a direct owner of it
+  assert.equal((await mine(`/docs/${doc}/access`, "PATCH", { delta: { users: { [ALICE]: "owners" } } })).status, 200);
+  const pointer = (await events.events((e) => e.data?.id === doc)).find((e) => e.data?.id === doc)!.data.placement;
+  assert.equal((await landed({ id: doc, proof: pointer.proof }, from)).status, 201);
+  await membersOfDrive(from, 2, [ERIN]);
+  await membersOfDrive(to, 2, [ALICE]);
+  assert.equal((await admin("POST", `/documents/${doc}/gestures/apply/`, {
+    field: "move", as_of: at(20), left: from, arrived: { source_id: to, owner_instance: INSTANCE("alice") },
+  })).status, 200);
+  const made = await admin("PUT", `/drives/${to}/`, {
+    instance: `https://${INSTANCE("alice")}/`, owner_email: ALICE, name: to, root_id: `${to}-root`, at: at(30),
+  });
+  assert.equal((await docOf(alice, doc))?.workspace.id, made.body.workspace_id);
+  assert.equal(await docOf(erin.who, doc), null);
+});

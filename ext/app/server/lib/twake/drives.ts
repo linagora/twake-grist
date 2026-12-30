@@ -414,9 +414,10 @@ export async function leaveDriveWorkspace(
   } catch (err) {
     log.warn(`twake: ${docId} left drive ${row.sharing_id}, its creator cannot have it back: ${(err as Error).message}`);
     if (!arrived || !await moveIntoDrive(db, m, docId, arrived, true)) {
-      // Who cuts it stays its owner: the one who will move it into the drive it arrived in, when that move is due
-      // On a document already cut, the actor of the workspace may hold nothing
-      const actorId = arrived ? await actorOf(db, row.workspace_id) : null;
+      // Who cuts it stays its owner: in an organization the account of the installation, which moves it when that move
+      // is due. On a document already cut, that account may hold nothing
+      const actorId = arrived && (await siteOwnerOf(db, row.workspace_id))?.owner_id === null ?
+        await actorOf(db, row.workspace_id) : null;
       const held = actorId && await db.getDoc({ urlId: docId, userId: actorId, showAll: true })
         .then((d) => d.access === "owners", () => false);
       const ownerId = held ? actorId : await ownerIdOf(db, docId);
