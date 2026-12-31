@@ -280,7 +280,7 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 ## 2026-12-30, [Architecture] How the public links of an organization drive are closed
 
 - Decision: applying "The public links of an organization drive end with it", the links of the documents of the workspace of the drive are closed by `drive.removed`, and by the two other ends read in "How Grist knows a drive of an organization, and applies its end": a restoration received on a drive still live, and a root shared again. A restoration from the trash does not reopen them.
-- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Decided by: a restoration from the trash does not reopen them: Crash-- (CTO), 2026-12-31. The rest: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
 - Why: the drive has no owner and no member left to manage them.
 - Limit: a document that only has the grant of the drive, and lives elsewhere, is not concerned. A drive whose kind is not known is treated as a drive of a person.
 - Limit: the empty list of members leaves the links, as a drive still shared whose members all left sends one too. At the end of a drive the revocation closes them: the side service tries it again when Grist fails, then at its nightly pass for a drive whose documents have pointers.
