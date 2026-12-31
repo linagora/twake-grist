@@ -121,6 +121,20 @@ test("a list that still names the former e-mail makes no account at it and keeps
   assert.deepEqual(rowsOf(drive.source), [`${now}:${host("dina")}:false`]);
 });
 
+test("the end of a drive that names its owner at her former e-mail ends it for her account", async () => {
+  const [old, now] = [mail("ola"), `ola.new-${RUN}@grist-drive.test`];
+  await person("ola");
+  const drive = await driveDoc("old-owner", [{ email: old, workplace_fqdn: host("ola") }]);
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  assert.equal((await admin("PUT", "/grants/members/", {
+    source_kind: "shared_drive", source_id: drive.source, members: [], owner: { email: old }, as_of: T2,
+  })).status, 200);
+  assert.equal(logins(old), 0);
+  assert.deepEqual(rowsOf(drive.source), [`${now}:${host("ola")}:true`]);
+  assert.ok((await drive.subs()).includes(`ola-${RUN}`));
+});
+
 test("a user.created played again with the former e-mail makes no account at it", async () => {
   const [old, now] = [mail("mo"), `mo.new-${RUN}@grist-drive.test`];
   await person("mo");
