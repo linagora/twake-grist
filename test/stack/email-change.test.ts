@@ -179,6 +179,50 @@ test("a drive told by the former e-mail of its owner is hers at the current one"
   assert.ok(drive.owners().includes(now));
 });
 
+/** The site of an organization of its own that `email` joined at T0 */
+async function siteJoinedBy(label: string, email: string) {
+  const sites = `/sites/${label}-${RUN}/`;
+  assert.equal((await admin("PUT", sites, { name: label })).status, 201);
+  const members = (body: object) => admin("POST", `${sites}members/`, body);
+  await members({ add: [email], at: T0 });
+  return { members, list: async () => (await admin("GET", sites)).body.members as string[] };
+}
+const BETWEEN = "2026-12-20T10:30:00Z";
+
+test("an arrival in a site played again late with the former e-mail makes no account at it", async () => {
+  const [old, now] = [mail("wen"), `wen.new-${RUN}@grist-drive.test`];
+  await person("wen");
+  const site = await siteJoinedBy("replayed", old);
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  assert.equal((await site.members({ add: [old], at: T0 })).status, 200);
+  assert.equal(logins(old), 0);
+  assert.deepEqual(await site.list(), [now]);
+});
+
+test("a departure from a site told late with the former e-mail takes the person out", async () => {
+  const [old, now] = [mail("xia"), `xia.new-${RUN}@grist-drive.test`];
+  await person("xia");
+  const site = await siteJoinedBy("left-late", old);
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  assert.equal((await site.members({ remove: [old], at: BETWEEN })).status, 200);
+  assert.deepEqual(await site.list(), []);
+});
+
+test("a departure from a site before a change of e-mail is not undone by an older arrival played again", async () => {
+  const [old, now] = [mail("yan"), `yan.new-${RUN}@grist-drive.test`];
+  await person("yan");
+  const site = await siteJoinedBy("left-before", old);
+  await site.members({ remove: [old], at: BETWEEN });
+  assert.equal((await change(old, now, T1)).status, 200);
+
+  assert.equal((await site.members({ add: [old], at: T0 })).status, 200);
+  assert.deepEqual(await site.list(), []);
+  assert.equal(logins(old), 0);
+  assert.equal(logins(now), 1);
+});
+
 test("a user.created played again with the former e-mail makes no account at it", async () => {
   const [old, now] = [mail("mo"), `mo.new-${RUN}@grist-drive.test`];
   await person("mo");

@@ -3,7 +3,7 @@ import { HomeDBManager } from "app/gen-server/lib/homedb/HomeDBManager";
 import { expressWrap } from "app/server/lib/expressWrap";
 import log from "app/server/lib/log";
 import { siteDomainsOf } from "app/server/lib/twake/siteNames";
-import { asOfParam, inTransaction } from "app/server/lib/twake/store";
+import { asOfParam, currentEmails, inTransaction, lockEmailChanges } from "app/server/lib/twake/store";
 
 import * as express from "express";
 
@@ -115,16 +115,20 @@ async function keepMemberDate(m: { query: (sql: string, params: unknown[]) => Pr
  * Writes the changes about members dated `at`, and keeps that date per person: a change older than the one kept for her
  * changes nothing, as events are retried and arrive out of order. Returns what was written.
  */
-async function writeMembers(db: HomeDBManager, site: Site, at: Date, plan: (current: Set<string>) => Changes) {
+async function writeMembers(db: HomeDBManager, site: Site, at: Date, named: string[],
+  plan: (current: Set<string>, now: (email: string) => string) => Changes) {
   const account = await installationAccount(db);
   return inTransaction(db, async (m) => {
     // One writer per site, so a date and its change are not interleaved with another's. The rights are written on
     // another connection of the pool: the wait is bounded, a writer that gives up is retried by the side service
     await m.query("SET LOCAL lock_timeout = '10s'");
     await m.query("SELECT 1 FROM twake_sites WHERE organization_id = $1 FOR UPDATE", [site.organization_id]);
+    // An event retried after a change of e-mail still names the former one: she is read at her current e-mail
+    await lockEmailChanges(m, true);
+    const atNow = await currentEmails(m, named);
     const current = await membersOf(db, account.id, site.org_id);
     const users: Changes = {};
-    for (const [email, role] of Object.entries(plan(current))) {
+    for (const [email, role] of Object.entries(plan(current, (e) => atNow.get(e) ?? e))) {
       const kept = await keepMemberDate(m, site.organization_id, email, at);
       // Only a member leaves: an owner of the site, or a guest of one of its documents, keeps what she has
       if (kept && current.has(email) !== Boolean(role)) { users[email] = role; }
@@ -171,8 +175,9 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
   app.put("/twake-service/sites/:organizationId/members/", ...admin, expressWrap(async (req, res) => {
     const site = await requiredSite(req.params.organizationId, res);
     if (!site) { return; }
-    const wanted = new Set(site.deleted ? [] : emails(req.body?.members));
-    const users = await writeMembers(db(), site, asOfParam(req.body?.as_of), (current) => {
+    const told = site.deleted ? [] : emails(req.body?.members);
+    const users = await writeMembers(db(), site, asOfParam(req.body?.as_of), told, (current, now) => {
+      const wanted = new Set(told.map(now));
       // An organization that still exists empties its site one departure at a time, by the events of its members
       if (!site.deleted && !wanted.size && current.size) { throw new ApiError("an empty list of members", 400); }
       return Object.fromEntries([
@@ -190,15 +195,20 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
     if (!site) {
       // A departure before the site is made is dated all the same: an older arrival does not bring the person in later
       const at = asOfParam(req.body?.at);
-      for (const email of emails(req.body?.remove ?? [])) { await keepMemberDate(db().connection, organizationId, email, at); }
+      const remove = emails(req.body?.remove ?? []);
+      await inTransaction(db(), async (m) => {
+        await lockEmailChanges(m, true);
+        const atNow = await currentEmails(m, remove);
+        for (const email of remove) { await keepMemberDate(m, organizationId, atNow.get(email)!, at); }
+      });
       res.status(404).json({ reason: "no_site" });
       return;
     }
     const add = site.deleted ? [] : emails(req.body?.add ?? []);
     const remove = emails(req.body?.remove ?? []);
-    await writeMembers(db(), site, asOfParam(req.body?.at), () => Object.fromEntries([
-      ...add.map((e) => [e, "members" as const]),
-      ...remove.map((e) => [e, null]),
+    await writeMembers(db(), site, asOfParam(req.body?.at), [...add, ...remove], (_current, now) => Object.fromEntries([
+      ...add.map((e) => [now(e), "members" as const]),
+      ...remove.map((e) => [now(e), null]),
     ]));
     res.json({});
   }));
@@ -235,7 +245,8 @@ export async function organizationOfDoc(db: HomeDBManager, docId: string): Promi
 export async function joinSite(db: HomeDBManager, organizationId: string, email: string, at: Date) {
   const site = await siteOf(db, organizationId);
   if (!site || site.deleted || await isSiteMember(db, site.org_id, email)) { return false; }
-  const users = await writeMembers(db, site, at, () => ({ [email.toLowerCase()]: "members" }));
+  const users = await writeMembers(db, site, at, [email.toLowerCase()],
+    (_current, now) => ({ [now(email.toLowerCase())]: "members" }));
   return Object.keys(users).length > 0;
 }
 

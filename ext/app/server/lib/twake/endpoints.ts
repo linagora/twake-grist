@@ -113,6 +113,12 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
       }
       await moveMemberRows(db(), m, previous, current);
       await m.query(`UPDATE twake_drives SET owner_email = $2 WHERE lower(owner_email) = $1`, [previous, current]);
+      // The date of the last change about her in each site, the later one when both e-mails have one
+      await m.query(`INSERT INTO twake_site_members (organization_id, email, at)
+          SELECT organization_id, $2, at FROM twake_site_members WHERE email = $1
+        ON CONFLICT (organization_id, email) DO UPDATE SET at = GREATEST(twake_site_members.at, EXCLUDED.at)`,
+      [previous, current]);
+      await m.query(`DELETE FROM twake_site_members WHERE email = $1`, [previous]);
       return current;
     });
     if (moved) {
