@@ -13,7 +13,7 @@ import {
 } from "app/server/lib/twake/grants";
 import { installationAccount, siteOf } from "app/server/lib/twake/sites";
 import {
-  asOfParam, documentHomeOf, inTransaction, keepCreationProof, lockDocument, ownerIdOf,
+  asOfParam, currentEmails, documentHomeOf, inTransaction, keepCreationProof, lockDocument, lockEmailChanges, ownerIdOf,
 } from "app/server/lib/twake/store";
 
 import { randomBytes } from "crypto";
@@ -58,10 +58,14 @@ async function recordStackKind(m: EntityManager, known: DriveRow | null, orgDriv
   known.of_organization = orgDrive;
 }
 
-/** One writer per drive: two deliveries of its creation must not make two workspaces */
-async function lockedDrive(m: EntityManager, sharingId: string): Promise<DriveRow | null> {
+/**
+ * One writer per drive: two deliveries of its creation must not make two workspaces. `atCurrentEmail` also holds the
+ * changes of e-mail off before the drive is read, since its owner_email moves with them.
+ */
+async function lockedDrive(m: EntityManager, sharingId: string, atCurrentEmail = false): Promise<DriveRow | null> {
   await m.query("SET LOCAL lock_timeout = '10s'");
   await m.query("SELECT pg_advisory_xact_lock(hashtext('twake_drives:' || $1))", [sharingId]);
+  if (atCurrentEmail) { await lockEmailChanges(m, true); }
   return (await m.query(`SELECT * FROM twake_drives WHERE sharing_id = $1`, [sharingId]))[0] ?? null;
 }
 
@@ -258,7 +262,11 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     const orgDrive = orgDriveParam(req.body?.org_drive);
     let ended: string | null = null;
     const result = await inTransaction(db(), async (m) => {
-      const recorded = await lockedDrive(m, sharingId);
+      const recorded = await lockedDrive(m, sharingId, true);
+      // The stack may still name the owner by an e-mail she left
+      const told = text(req.body?.owner_email);
+      const current = told && (await currentEmails(m, [told.toLowerCase()])).get(told.toLowerCase())!;
+      const ownerEmail = !told ? null : current === told.toLowerCase() ? told : current;
       // A tombstone left by another instance, before any workspace, does not stop the drive of its owner
       const known = recorded && !recorded.workspace_id && recorded.owner_instance !== instance ? null : recorded;
       requireOwner(known, instance);
@@ -272,12 +280,12 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
           WHERE owner_instance = $1 AND root_id = $2 AND sharing_id <> $3 AND made_at >= $4`,
       [instance, rootId, sharingId, at])).length) {
         await saveDrive(m, { sharing_id: sharingId, workspace_id: null, owner_instance: instance, root_id: rootId,
-          owner_email: text(req.body?.owner_email) || null, state: "removed", at,
+          owner_email: ownerEmail, state: "removed", at,
           of_organization: orgDrive ?? isOrganizationInstance(instance, text(req.body?.organization_id)) });
         return { state: "removed" as const, workspace_id: null, created: false };
       }
       if (step.action === "make") {
-        const site = await siteOfDrive(db(), text(req.body?.organization_id) || null, text(req.body?.owner_email) || null);
+        const site = await siteOfDrive(db(), text(req.body?.organization_id) || null, ownerEmail);
         if (!site) { return null; }
         // Made on another connection of the pool, committed before the teams are posed in its groups
         const taken = await takeWorkspaceOfRoot(db(), m, instance, rootId, sharingId, name);
@@ -294,7 +302,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
       const ofOrganization = step.action === "make" ?
         orgDrive ?? isOrganizationInstance(instance, text(req.body?.organization_id)) : known?.of_organization ?? null;
       await saveDrive(m, { sharing_id: sharingId, workspace_id: workspaceId, owner_instance: instance, root_id: rootId,
-        owner_email: text(req.body?.owner_email) || known?.owner_email || null, of_organization: ofOrganization,
+        owner_email: ownerEmail || known?.owner_email || null, of_organization: ofOrganization,
         state: step.state, at });
       if (step.action === "make") {
         await m.query(`UPDATE twake_drives SET made_at = $2 WHERE sharing_id = $1`, [sharingId, at]);
@@ -336,7 +344,7 @@ export function addDriveEndpoints(gristServer: GristServer, app: express.Express
     if (!instance) { throw new ApiError("instance is required", 400); }
     const orgDrive = orgDriveParam(req.body?.org_drive);
     const state = await inTransaction(db(), async (m) => {
-      const known = await lockedDrive(m, sharingId);
+      const known = await lockedDrive(m, sharingId, true);
       requireOwner(known, instance);
       await recordStackKind(m, known, orgDrive);
       const step = driveStep(known, { kind, at });

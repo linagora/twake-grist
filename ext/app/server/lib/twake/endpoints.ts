@@ -112,6 +112,7 @@ export function addTwakeEndpoints(gristServer: GristServer, app: express.Express
         await m.query(`UPDATE users SET name = $2 WHERE id = $1`, [before.id, before.name]);
       }
       await moveMemberRows(db(), m, previous, current);
+      await m.query(`UPDATE twake_drives SET owner_email = $2 WHERE lower(owner_email) = $1`, [previous, current]);
       return current;
     });
     if (moved) {
