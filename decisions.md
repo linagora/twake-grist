@@ -321,3 +321,11 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Limit: once a change is known, a removal that names the former e-mail alone takes the person out of the drive under the new one too, even when the drive also listed both: the removal wins, and the next full list gives the access back.
 - Limit: the members a grant was last reported with keep the former e-mail, so the documents of a source are reported once more at its next list.
 - Scope: the members of shared drives and groups, the owner named at the end of a drive and the one a drive is recorded with, the creation of an account (`POST /twake-service/users/`), which finds her account at the current e-mail, the author of a gesture or a copy, and the members of the team sites, which an event retried after the change may still name at the former e-mail, read at the current e-mail; the date of the last change about a person in a site moves to the new e-mail with her. Only the routes of the side service (`/twake-service/`) read the table; a route a person calls in her session never does, so whoever types a former e-mail neither learns the new one nor gives an access to someone she did not name (an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)).
+
+## 2026-12-31, [Product] The e-mail of a person never changes and is never given to another person
+
+- Decision: the e-mail of a person never changes, and a new address becomes an alias of the person. The e-mail of a deleted account is never given to another person: it is blocked, and active again if the same person comes back.
+- Decided by: the e-mail of a person never changes, a new address becomes an alias; the e-mail of a deleted account is never given to another person, it is blocked and active again if the same person comes back: Crash-- (CTO), 2026-12-31.
+- Why: Grist finds an account by its e-mail, so the account at an e-mail stays that of the same person.
+- Open: the form of the alias.
+- Scope: the accounts of Grist and the members of drives, groups and team sites, all read by e-mail.
