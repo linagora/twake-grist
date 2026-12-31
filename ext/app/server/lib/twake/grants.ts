@@ -468,6 +468,7 @@ async function reportOf(m: EntityManager, kind: string, written: MemberRow[], go
 export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: string, id: string, told: Member[],
   asOf: Date, owner?: Member): Promise<(Change & { newlyGone: string[] }) | null> {
   const members = await atCurrentEmails(m, told);
+  const [ownerNow] = owner ? await atCurrentEmails(m, [owner]) : [];
   await sourceTeams(m, kind, id);
   const source = await m.query(
     `SELECT members_as_of FROM twake_sources WHERE source_kind = $1 AND source_id = $2 FOR UPDATE`, [kind, id]);
@@ -489,11 +490,11 @@ export async function writeMembers(db: HomeDBManager, m: EntityManager, kind: st
       listed.add(row);
     }
   }
-  const ends = kind === "shared_drive" && !listed.size && owner && !(await isOrganizationDrive(m, id));
-  const ending = ends ? memberRows(kind, rows, identityOf(owner!), false) : [];
+  const ends = kind === "shared_drive" && !listed.size && ownerNow && !(await isOrganizationDrive(m, id));
+  const ending = ends ? memberRows(kind, rows, identityOf(ownerNow!), false) : [];
   if (ends && !ending.length) {
     // An owner no list named leaves by this one all the same, so that a later one finds her gone
-    const row = { ...identityOf(owner!), read_only: false, removed: false, at: new Date(0) };
+    const row = { ...identityOf(ownerNow!), read_only: false, removed: false, at: new Date(0) };
     await m.query(`INSERT INTO twake_source_members (source_kind, source_id, email, workplace_fqdn, read_only, removed, at)
       VALUES ($1, $2, $3, $4, false, false, $5) ON CONFLICT DO NOTHING`, [kind, id, row.email, row.workplace_fqdn, row.at]);
     rows.push(row);
