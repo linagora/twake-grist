@@ -135,6 +135,50 @@ test("the end of a drive that names its owner at her former e-mail ends it for h
   assert.ok((await drive.subs()).includes(`ola-${RUN}`));
 });
 
+/** A drive of `uid` in the site of an organization of its own, recorded with `ownerEmail` */
+async function teamDrive(label: string, uid: string, ownerEmail: string) {
+  const organization = `${label}-${RUN}`;
+  assert.equal((await admin("PUT", `/sites/${organization}/`, { name: label })).status, 201);
+  await admin("POST", `/sites/${organization}/members/`, { add: [mail(uid)], at: T0 });
+  const name = `drive-${label}-${RUN}`;
+  const made = await admin("PUT", `/drives/${name}/`, {
+    instance: `https://${host(uid)}/`, organization_id: organization, owner_email: ownerEmail, name,
+    root_id: `${name}-root`, at: T0,
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const ws = made.body.workspace_id as number;
+  return {
+    revoke: (at: string) =>
+      admin("POST", `/drives/${name}/remove`, { instance: `https://${host(uid)}/`, at, reason: "revoked" }),
+    owners: () => psql(`SELECT l.email FROM acl_rules a JOIN groups g ON g.id = a.group_id
+      JOIN group_users gu ON gu.group_id = g.id JOIN logins l ON l.user_id = gu.user_id
+      WHERE a.workspace_id = ${ws} AND g.name = 'owners'`).split("\n").filter(Boolean),
+  };
+}
+
+test("the owner of a drive of a team site keeps its workspace when she stops sharing it after a change of e-mail",
+  async () => {
+    const [old, now] = [mail("ugo"), `ugo.new-${RUN}@grist-drive.test`];
+    await person("ugo");
+    const drive = await teamDrive("owner-before", "ugo", old);
+    assert.equal((await change(old, now, T1)).status, 200);
+
+    assert.equal((await drive.revoke(T2)).status, 200);
+    assert.equal(logins(old), 0);
+    assert.ok(drive.owners().includes(now));
+  });
+
+test("a drive told by the former e-mail of its owner is hers at the current one", async () => {
+  const [old, now] = [mail("vic"), `vic.new-${RUN}@grist-drive.test`];
+  await person("vic");
+  assert.equal((await change(old, now, T1)).status, 200);
+  const drive = await teamDrive("owner-after", "vic", old);
+
+  assert.equal((await drive.revoke(T2)).status, 200);
+  assert.equal(logins(old), 0);
+  assert.ok(drive.owners().includes(now));
+});
+
 test("a user.created played again with the former e-mail makes no account at it", async () => {
   const [old, now] = [mail("mo"), `mo.new-${RUN}@grist-drive.test`];
   await person("mo");

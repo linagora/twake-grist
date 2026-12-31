@@ -7,8 +7,8 @@ const stub = "data:text/javascript,export default { warn() {} }; export const Ap
   + " HomeDBManager = 0, makeExceptionalDocSession = () => ({}), expressWrap = 0, GristServer = 0, DriveState = 0,"
   + " driveStep = 0, bareInstance = 0, Placement = 0, actorOf = 0, attachDriveTeams = 0, driveOwnerEmail = 0,"
   + " grantsOf = 0, relinkGrants = 0, removeDocAccesses = 0, siteOwnerOf = 0, installationAccount = 0, siteOf = 0,"
-  + " asOfParam = 0, documentHomeOf = 0, inTransaction = 0, keepCreationProof = 0, lockDocument = 0, ownerIdOf = 0,"
-  + " EntityManager = 0;"
+  + " asOfParam = 0, currentEmails = 0, documentHomeOf = 0, inTransaction = 0, keepCreationProof = 0, lockDocument = 0,"
+  + " lockEmailChanges = 0, ownerIdOf = 0, EntityManager = 0;"
   + " export function safeJsonParse(json, otherwise) { try { return JSON.parse(json); } catch (e) { return otherwise; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier.startsWith("app/") || ["typeorm", "express"].includes(specifier) ?
