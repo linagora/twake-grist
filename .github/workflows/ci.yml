@@ -64,7 +64,7 @@ jobs:
       # What the extension reads of grist-core without an interface, checked against the core of the image
       - run: >-
           docker run --rm -v "$PWD/test/image:/image-test:ro" --entrypoint env twake-grist:ci
-          NODE_PATH=_build:_build/ext:_build/stubs:ext/node_modules node --test /image-test/sessions.test.cjs
+          NODE_PATH=_build:_build/ext:_build/stubs:ext/node_modules:node_modules node --test /image-test/sessions.test.cjs /image-test/service-errors.test.cjs
       - if: github.event_name == 'push'
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
