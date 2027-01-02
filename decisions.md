@@ -329,3 +329,16 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Why: Grist finds an account by its e-mail, so the account at an e-mail stays that of the same person.
 - Open: the form of the alias.
 - Scope: the accounts of Grist and the members of drives, groups and team sites, all read by e-mail.
+
+## 2027-01-02, [Product] A person who leaves an organization is disabled in Grist until she comes back
+
+- Decision: superseding the scope of "A deleted organization empties its site and keeps it" (2026-12-24): a person who leaves an organization, or whose organization is deleted, has her account disabled in Grist: while she is away she keeps none of her documents, yet nothing is deleted, so her documents, her roles and the shares she gave or was given wait for her return. Grist shows her the reason `account disabled by the organization`. When she comes back with the same e-mail, her account is enabled again and she finds everything as it was, the workspace of a drive she no longer shares included, as long as that drive still exists. An organization that has no site in Grist disables and enables the account the same way.
+- Decided by: the documents belong to the e-mail the organization gave, and the person who leaves keeps none of them; the workspace of a drive she no longer shares is hers again at her return if she still has that drive: Crash-- (CTO), 2027-01-02. Everything kept for her return, the same rule for a deleted organization and for an organization without a site, and the reason shown: an agent session (Claude Code), 2027-01-02, to be confirmed by Crash-- (CTO).
+- Why: the documents stay at the e-mail of the organization, and none goes to the account of the installation.
+- Scope: the team sites of the organizations, and the account of the person in the whole of Grist, her personal site included. A person belongs to one organization only, so her departure from it leaves her in no other site.
+
+## 2027-01-02, [Architecture] How a person leaves a site and comes back
+
+- Decision: applying "A person who leaves an organization is disabled in Grist until she comes back", a departure deletes only her membership of the site, if she has one, and disables her account with the reason `account disabled by the organization`, in the transaction that dates the change; an account already disabled keeps its own reason. A return adds her membership through Grist's change of rights and enables her account only when it carries that reason, so an account an administrator of Grist disabled stays disabled. A member still disabled by a departure counts as away, so the next list that holds her finishes a return cut midway, and a departure or a list without her still takes her membership. The deletion of an organization disables its members and marks its site in one transaction. Without a site, a departure or a return is dated as with one and only disables or enables the account, and the answer stays `404 no_site`.
+- Decided by: an agent session (Claude Code), 2027-01-02, to be confirmed by Crash-- (CTO).
+- Why: Grist's own change of rights gives what she owns to the account of the installation and takes her other roles, while a disabled account is already blocked by Grist itself.

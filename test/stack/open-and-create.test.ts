@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { after, before, test } from "node:test";
 
 import { ADMIN, Browser, createFromDrive, GRIST } from "./helpers.ts";
@@ -75,6 +76,18 @@ test("a group of the organization of the owner may be shared with, one of anothe
   const member = (change: string) => admin("POST", `/sites/${ACME}/members/`,
     { [change]: ["alice@grist-drive.test"], at: new Date().toISOString() });
   assert.equal((await member("remove")).status, 200);
+  try {
+    assert.equal((await post(ACME)).status, 403);
+  } finally {
+    assert.equal((await member("add")).status, 200);
+  }
+  // Out of it with her account still enabled, as her organization at her login says acme: refused all the same
+  const psql = (process.env.GRIST_PSQL ??
+    "docker compose -f stack/compose.yml exec -T grist-postgres psql -U grist -d grist").split(" ");
+  execFileSync(psql[0], [...psql.slice(1), "-tAc", `DELETE FROM group_users gu USING groups g, acl_rules a, orgs o
+    WHERE o.domain = '${(await admin("GET", `/sites/${ACME}/`)).body.domain}' AND a.org_id = o.id AND a.group_id = g.id
+      AND g.name = 'members' AND gu.group_id = g.id
+      AND gu.user_id = (SELECT user_id FROM logins WHERE email = 'alice@grist-drive.test')`]);
   try {
     assert.equal((await post(ACME)).status, 403);
   } finally {

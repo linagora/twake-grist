@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
 
 import { ADMIN, Browser, env, GRIST, INSTANCE } from "./helpers.ts";
 
@@ -13,9 +13,13 @@ const admin = async (method: string, path: string, body?: unknown) => {
 // A fresh organization per run: the sites stay in the base of the stack
 const organization = `sites.${Date.now().toString(36)}.example`;
 const site = (path = "") => `/sites/${encodeURIComponent(organization)}/${path}`;
-const ALICE = "alice@grist-drive.test";
-const BOB = "bob@grist-drive.test";
+// A departure disables the account in the whole of Grist: people who sign in elsewhere in the tests are kept for that
+const ALICE = `ann.${Date.now().toString(36)}@grist-drive.test`;
+const BOB = `ben.${Date.now().toString(36)}@grist-drive.test`;
+const SIGNED_IN = "alice@grist-drive.test";
 const now = () => new Date().toISOString();
+// Back in the site, she is enabled again for the suites after this one
+after(async () => { await admin("POST", site("members/"), { add: [SIGNED_IN], at: now() }); });
 
 test("the site of an organization is made once, then renamed", async () => {
   const made = await admin("PUT", site(), { name: "Sites" });
@@ -81,6 +85,7 @@ test("a person made again after she left does not come back to the site, made la
 });
 
 test("a member sees the site among hers", async () => {
+  assert.equal((await admin("POST", site("members/"), { add: [SIGNED_IN], at: now() })).status, 200);
   const alice = new Browser();
   await alice.login(`${GRIST}/`, "alice");
   const res = await alice.request(`${GRIST}/api/orgs`, { headers: { "x-requested-with": "XMLHttpRequest" } });
@@ -122,12 +127,12 @@ test("a deleted organization empties its site and keeps it; it comes back with t
 });
 
 test("someone who left the organization does not come back to its site by opening a session", async () => {
-  assert.equal((await admin("POST", site("members/"), { add: [ALICE], at: now() })).status, 200);
-  assert.equal((await admin("POST", site("members/"), { remove: [ALICE], at: now() })).status, 200);
+  assert.equal((await admin("POST", site("members/"), { add: [SIGNED_IN], at: now() })).status, 200);
+  assert.equal((await admin("POST", site("members/"), { remove: [SIGNED_IN], at: now() })).status, 200);
   const alice = new Browser();
   await alice.login(`${GRIST}/`, "alice");
   await alice.request(`${GRIST}/twake/api/session`);
-  assert.ok(!(await admin("GET", site())).body.members.includes(ALICE));
+  assert.ok(!(await admin("GET", site())).body.members.includes(SIGNED_IN));
 });
 
 test("the account of the installation stays the owner, even when the directory gives its e-mail", async () => {
