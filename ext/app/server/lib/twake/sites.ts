@@ -92,16 +92,57 @@ async function membersOf(db: HomeDBManager, accountId: number, orgId: number): P
 }
 
 async function applyDelta(db: HomeDBManager, accountId: number, orgId: number, users: Record<string, "members" | null>) {
-  // The account of the installation owns the site: a member with its e-mail would demote it
-  delete users[(process.env.GRIST_DEFAULT_EMAIL ?? "").trim().toLowerCase()];
   if (!Object.keys(users).length) { return; }
   db.unwrapQueryResult(await db.updateOrgPermissions({ userId: accountId }, orgId, { users }));
 }
 
 type Changes = Record<string, "members" | null>;
 
+/**
+ * Why a departure disabled an account, which Grist shows her. A return lifts only this reason: an account an administrator
+ * of Grist disabled stays so.
+ */
+const DISABLED_BY_ORGANIZATION = "account disabled by the organization";
+
+/**
+ * A person who leaves is disabled in the whole of Grist, and only her membership of the site goes: her documents, her
+ * roles and the shares of others stay for her return. Not by Grist's change of rights, which gives what she owns to the
+ * account of the installation and takes her other roles.
+ */
+async function leave(m: Queries, orgId: number, emails: string[]) {
+  if (!emails.length) { return; }
+  await m.query(`DELETE FROM group_users gu USING groups g, acl_rules a
+    WHERE a.org_id = $1 AND a.group_id = g.id AND g.name = 'members' AND gu.group_id = g.id
+      AND gu.user_id IN (SELECT user_id FROM logins WHERE email = ANY($2))`, [orgId, emails]);
+  await disable(m, emails);
+}
+
+async function disable(m: Queries, emails: string[]) {
+  if (!emails.length) { return; }
+  await m.query(`UPDATE users SET disabled_at = now(), disabled_reason = $2
+    WHERE id IN (SELECT user_id FROM logins WHERE email = ANY($1)) AND disabled_at IS NULL`,
+  [emails, DISABLED_BY_ORGANIZATION]);
+}
+
+async function comeBack(m: Queries, emails: string[]) {
+  if (!emails.length) { return; }
+  await m.query(`UPDATE users SET disabled_at = NULL, disabled_reason = NULL
+    WHERE id IN (SELECT user_id FROM logins WHERE email = ANY($1)) AND disabled_reason = $2`,
+  [emails, DISABLED_BY_ORGANIZATION]);
+}
+
+/** Those of `emails` a departure left disabled */
+async function away(m: Queries, emails: string[]): Promise<Set<string>> {
+  if (!emails.length) { return new Set(); }
+  const rows: { email: string }[] = await m.query(`SELECT l.email FROM logins l JOIN users u ON u.id = l.user_id
+    WHERE l.email = ANY($1) AND u.disabled_at IS NOT NULL AND u.disabled_reason = $2`, [emails, DISABLED_BY_ORGANIZATION]);
+  return new Set(rows.map((r) => r.email));
+}
+
+type Queries = { query: (sql: string, params: unknown[]) => Promise<any> };
+
 /** Keeps the date of a change about a person in a site, unless a later one is kept; whether it was kept */
-async function keepMemberDate(m: { query: (sql: string, params: unknown[]) => Promise<any> }, organizationId: string,
+async function keepMemberDate(m: Queries, organizationId: string,
   email: string, at: Date): Promise<boolean> {
   const kept = await m.query(
     `INSERT INTO twake_site_members (organization_id, email, at) VALUES ($1, $2, $3)
@@ -116,9 +157,9 @@ async function keepMemberDate(m: { query: (sql: string, params: unknown[]) => Pr
  * changes nothing, as events are retried and arrive out of order. Returns what was written.
  */
 async function writeMembers(db: HomeDBManager, site: Site, at: Date, named: string[],
-  plan: (current: Set<string>, now: (email: string) => string) => Changes) {
+  plan: (present: Set<string>, now: (email: string) => string, current: Set<string>) => Changes) {
   const account = await installationAccount(db);
-  return inTransaction(db, async (m) => {
+  const users = await inTransaction(db, async (m) => {
     // One writer per site, so a date and its change are not interleaved with another's. The rights are written on
     // another connection of the pool: the wait is bounded, a writer that gives up is retried by the side service
     await m.query("SET LOCAL lock_timeout = '10s'");
@@ -127,15 +168,28 @@ async function writeMembers(db: HomeDBManager, site: Site, at: Date, named: stri
     await lockEmailChanges(m, true);
     const atNow = await currentEmails(m, named);
     const current = await membersOf(db, account.id, site.org_id);
+    // A member still disabled by her departure has not come back: a return cut after her membership is finished
+    const gone = await away(m, [...current]);
+    const present = new Set([...current].filter((e) => !gone.has(e)));
     const users: Changes = {};
-    for (const [email, role] of Object.entries(plan(current, (e) => atNow.get(e) ?? e))) {
+    for (const [email, role] of Object.entries(plan(present, (e) => atNow.get(e) ?? e, current))) {
       const kept = await keepMemberDate(m, site.organization_id, email, at);
-      // Only a member leaves: an owner of the site, or a guest of one of its documents, keeps what she has
-      if (kept && current.has(email) !== Boolean(role)) { users[email] = role; }
+      // Whoever leaves is disabled, a member of the site or not; an arrival changes only someone not present
+      if (kept && (!role || !present.has(email))) { users[email] = role; }
     }
-    await applyDelta(db, account.id, site.org_id, users);
+    // The account of the installation owns the site: a member with its e-mail would demote it
+    delete users[(process.env.GRIST_DEFAULT_EMAIL ?? "").trim().toLowerCase()];
+    const joining = Object.keys(users).filter((e) => users[e]);
+    // Before this transaction holds rows of the members and their accounts, which Grist's change may read
+    await applyDelta(db, account.id, site.org_id,
+      Object.fromEntries(joining.filter((e) => !current.has(e)).map((e) => [e, "members" as const])));
+    await leave(m, site.org_id, Object.keys(users).filter((e) => !users[e]));
+    await comeBack(m, joining);
     return users;
   });
+  // Grist's change of rights does it for the arrivals; once committed, so that a reader does not cache the count before
+  if (Object.values(users).some((role) => !role)) { await db.caches?.invalidateOrgBillableMemberCount([site.org_id]); }
+  return users;
 }
 
 const emails = (value: unknown): string[] => {
@@ -176,12 +230,13 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
     const site = await requiredSite(req.params.organizationId, res);
     if (!site) { return; }
     const told = site.deleted ? [] : emails(req.body?.members);
-    const users = await writeMembers(db(), site, asOfParam(req.body?.as_of), told, (current, now) => {
+    const users = await writeMembers(db(), site, asOfParam(req.body?.as_of), told, (present, now, current) => {
       const wanted = new Set(told.map(now));
       // An organization that still exists empties its site one departure at a time, by the events of its members
       if (!site.deleted && !wanted.size && current.size) { throw new ApiError("an empty list of members", 400); }
       return Object.fromEntries([
-        ...[...wanted].filter((e) => !current.has(e)).map((e) => [e, "members" as const]),
+        ...[...wanted].filter((e) => !present.has(e)).map((e) => [e, "members" as const]),
+        // A member still away is taken out too, when the list no longer holds her
         ...[...current].filter((e) => !wanted.has(e)).map((e) => [e, null]),
       ]);
     });
@@ -193,13 +248,24 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
     const organizationId = req.params.organizationId;
     const site = await siteOf(db(), organizationId);
     if (!site) {
-      // A departure before the site is made is dated all the same: an older arrival does not bring the person in later
+      // The account is disabled or enabled again all the same, and the change dated: an older one does nothing later
       const at = asOfParam(req.body?.at);
+      const add = emails(req.body?.add ?? []);
       const remove = emails(req.body?.remove ?? []);
+      const installation = (process.env.GRIST_DEFAULT_EMAIL ?? "").trim().toLowerCase();
       await inTransaction(db(), async (m) => {
         await lockEmailChanges(m, true);
-        const atNow = await currentEmails(m, remove);
-        for (const email of remove) { await keepMemberDate(m, organizationId, atNow.get(email)!, at); }
+        const atNow = await currentEmails(m, [...add, ...remove]);
+        const kept = async (list: string[]) => {
+          const dated: string[] = [];
+          for (const email of list.map((e) => atNow.get(e) ?? e)) {
+            if (email !== installation && await keepMemberDate(m, organizationId, email, at)) { dated.push(email); }
+          }
+          return dated;
+        };
+        // A person named in both leaves, as with a site
+        await comeBack(m, await kept(add));
+        await disable(m, await kept(remove));
       });
       res.status(404).json({ reason: "no_site" });
       return;
@@ -221,10 +287,15 @@ export function addSiteEndpoints(app: express.Express, admin: express.RequestHan
     const site = await requiredSite(req.params.organizationId, res);
     if (!site) { return; }
     const account = await installationAccount(db());
-    const current = await membersOf(db(), account.id, site.org_id);
-    await applyDelta(db(), account.id, site.org_id, Object.fromEntries([...current].map((e) => [e, null])));
-    await db().connection.query(
-      `UPDATE twake_sites SET deleted_at = COALESCE(deleted_at, now()) WHERE organization_id = $1`, [site.organization_id]);
+    // Its people leave with the mark of the deletion, or none of them does
+    await inTransaction(db(), async (m) => {
+      await m.query("SET LOCAL lock_timeout = '10s'");
+      await m.query("SELECT 1 FROM twake_sites WHERE organization_id = $1 FOR UPDATE", [site.organization_id]);
+      await leave(m, site.org_id, [...await membersOf(db(), account.id, site.org_id)]);
+      await m.query(
+        `UPDATE twake_sites SET deleted_at = COALESCE(deleted_at, now()) WHERE organization_id = $1`, [site.organization_id]);
+    });
+    await db().caches?.invalidateOrgBillableMemberCount([site.org_id]);
     res.status(204).end();
   }));
 }

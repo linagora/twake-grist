@@ -1759,3 +1759,285 @@ test("a live organization drive whose list becomes empty keeps its public links,
   for (const who of [alice, bob]) { assert.equal((await docOf(who, d.docs[0]))?.access, "editors"); }
   assert.ok(await reached(d.docs[1]));
 });
+
+/** Who holds each role given on a document or a workspace itself, by e-mail */
+const rolesOn = async (on: "doc_id" | "workspace_id", id: string | number) => {
+  const db = database();
+  try {
+    const roles: Record<string, string[]> = { owners: [], editors: [], viewers: [] };
+    for (const row of await db.run(`SELECT g.name, l.email FROM acl_rules a JOIN groups g ON g.id = a.group_id
+        JOIN group_users gu ON gu.group_id = g.id JOIN logins l ON l.user_id = gu.user_id
+        WHERE a.${on} = '${id}' AND g.name IN ('owners', 'editors', 'viewers') ORDER BY 1, 2`)) {
+      const [role, email] = row.split("|");
+      roles[role].push(email);
+    }
+    return roles;
+  } finally {
+    db.close();
+  }
+};
+const holds = async (on: "doc_id" | "workspace_id", id: string | number, role: string, email: string) =>
+  (await rolesOn(on, id))[role].includes(email);
+
+const sql = async (query: string) => {
+  const db = database();
+  try { return await db.run(query); } finally { db.close(); }
+};
+const accountOf = (email: string) => `(SELECT user_id FROM logins WHERE email = '${email}')`;
+const disabled = async (email: string) =>
+  (await sql(`SELECT disabled_at IS NOT NULL FROM users WHERE id = ${accountOf(email)}`))[0] === "t";
+/** Disabling is global to Grist: each test that disables someone enables her again, whatever happened */
+const enableAgain = () => sql(`UPDATE users SET disabled_at = NULL, disabled_reason = NULL
+  WHERE id IN (${accountOf(ALICE)}, ${accountOf(BOB)})`);
+
+/** An organization of its own, which people leave and which is deleted, with a drive of alice that both are members of */
+const organizationOfItsOwn = async (label: string) => {
+  const organization = `${label}-${run}`;
+  const sites = `/sites/${organization}/`;
+  assert.equal((await admin("PUT", sites, { name: label })).status, 201);
+  await admin("POST", `${sites}members/`, { add: [ALICE, BOB], at: at(1) });
+  const site = (await admin("GET", sites)).body.domain;
+  const name = `${label}-drive-${run}`;
+  const made = await admin("PUT", `/drives/${name}/`, { instance: `https://${INSTANCE("alice")}/`,
+    organization_id: organization, owner_email: ALICE, name, root_id: `${name}-root`, at: at(1) });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  await membersOfDrive(name, 1, [ALICE, BOB]);
+  const inSite = async (who: Browser, path: string, body?: unknown, method = body ? "POST" : "GET") => {
+    const res = await who.request(`${GRIST}/o/${site}${path}`, { method, headers: asGrist, body: body && JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  return {
+    organization, sites, site, name, ws: made.body.workspace_id as number, inSite,
+    members: (body: object) => admin("POST", `${sites}members/`, body),
+    list: (members: string[], s: number) => admin("PUT", `${sites}members/`, { members, as_of: at(s) }),
+    siteMembers: async () => (await admin("GET", sites)).body.members as string[],
+    // A document made in the drive, shared directly with someone else
+    docBy: async (who: Browser, sharedWith: string) => {
+      const doc: string = (await inSite(who, `/api/workspaces/${made.body.workspace_id}/docs`, { name: label })).body;
+      assert.equal((await inSite(who, `/api/docs/${doc}/access`, { delta: { users: { [sharedWith]: "editors" } } },
+        "PATCH")).status, 200);
+      return doc;
+    },
+  };
+};
+
+test("a person who leaves the organization can no longer use Grist, and finds everything back at her return", async () => {
+  const o = await organizationOfItsOwn("leaving");
+  const bobs = await o.docBy(bob, ALICE);
+  const alices = await o.docBy(alice, BOB);
+  const key = await bob.request(`${GRIST}/api/profile/apikey`,
+    { method: "POST", headers: asGrist, body: JSON.stringify({ force: true }) }).then((r) => r.text());
+  const reach = async (who: Browser, own: string, shared: string, apiKey?: string) => ({
+    own: (await o.inSite(who, `/api/docs/${own}`)).status,
+    shared: (await o.inSite(who, `/api/docs/${shared}`)).status,
+    sites: (await who.request(`${GRIST}/api/orgs`, { headers: asGrist })).status,
+    ...(apiKey && { key: (await fetch(`${GRIST}/api/docs/${own}`, { headers: { authorization: `Bearer ${apiKey}` } })).status }),
+  });
+  const everything = { own: 200, shared: 200, sites: 200 };
+  const nothing = { own: 403, shared: 403, sites: 403 };
+  try {
+    assert.deepEqual(await reach(bob, bobs, alices, key), { ...everything, key: 200 });
+    await o.members({ remove: [BOB], at: at(2) });
+    assert.deepEqual(await reach(bob, bobs, alices, key), { ...nothing, key: 403 });
+    assert.deepEqual(await o.siteMembers(), [ALICE]);
+    // Nothing is taken from him or from the others: his document, the share he made, the share he was given
+    assert.ok(await holds("doc_id", bobs, "owners", BOB) && await holds("doc_id", bobs, "editors", ALICE));
+    assert.ok(await holds("doc_id", alices, "editors", BOB));
+    assert.deepEqual(await reach(alice, alices, bobs), everything);
+
+    await o.members({ add: [BOB], at: at(3) });
+    assert.deepEqual(await reach(bob, bobs, alices, key), { ...everything, key: 200 });
+    assert.deepEqual(await o.siteMembers(), [ALICE, BOB]);
+
+    // The organization deleted: all its people leave; back with them, each finds what she had
+    assert.equal((await admin("DELETE", o.sites)).status, 204);
+    assert.deepEqual([await disabled(ALICE), await disabled(BOB)], [true, true]);
+    assert.ok(await holds("doc_id", bobs, "owners", BOB) && await holds("doc_id", alices, "owners", ALICE));
+    assert.equal((await admin("PUT", o.sites, { name: "leaving" })).status, 200);
+    assert.equal((await o.list([ALICE, BOB], 5)).status, 200);
+    assert.deepEqual(await reach(bob, bobs, alices), everything);
+    assert.deepEqual(await reach(alice, alices, bobs), everything);
+  } finally {
+    await enableAgain();
+  }
+});
+
+test("the owner of a drive no longer shared finds its workspace back at her return", async () => {
+  const o = await organizationOfItsOwn("revoked");
+  assert.equal((await remove(o.name, 2, false, "alice", "revoked")).status, 200);
+  try {
+    await o.members({ remove: [ALICE], at: at(3) });
+    assert.equal((await o.inSite(alice, `/api/workspaces/${o.ws}`)).status, 403);
+    await o.members({ add: [ALICE], at: at(4) });
+    assert.equal((await o.inSite(alice, `/api/workspaces/${o.ws}`)).body.access, "owners");
+  } finally {
+    await enableAgain();
+  }
+});
+
+test("a drive trashed or destroyed while its owner is away gives her nothing at her return", async () => {
+  const o = await organizationOfItsOwn("away");
+  assert.equal((await remove(o.name, 2, false, "alice", "revoked")).status, 200);
+  try {
+    await o.members({ remove: [ALICE], at: at(3) });
+    assert.deepEqual((await remove(o.name, 4)).body, { state: "removed" });
+    await o.members({ add: [ALICE], at: at(5) });
+    assert.notEqual((await o.inSite(alice, `/api/workspaces/${o.ws}`)).status, 200);
+    assert.ok((await o.inSite(alice, `/api/workspaces/${o.ws}?showRemoved=1`)).body?.removedAt);
+    await o.members({ remove: [ALICE], at: at(6) });
+    assert.deepEqual((await remove(o.name, 7, true)).body, { state: "destroyed" });
+    await o.members({ add: [ALICE], at: at(8) });
+    assert.equal((await o.inSite(alice, `/api/workspaces/${o.ws}?showRemoved=1`)).status, 404);
+  } finally {
+    await enableAgain();
+  }
+});
+
+test("a list of members that leaves someone out blocks her only until the next list that holds her", async () => {
+  const o = await organizationOfItsOwn("nightly");
+  const doc = await o.docBy(bob, ALICE);
+  const trigger = `refuse_return_${run.replace(/\W/g, "_")}`;
+  const newcomer = `new-${run}@grist-drive.test`;
+  try {
+    // One list takes one person out and brings another in
+    assert.equal((await o.list([ALICE, newcomer], 2)).status, 200);
+    assert.equal(await disabled(BOB), true);
+    assert.deepEqual(await o.siteMembers(), [ALICE, newcomer]);
+    assert.equal((await o.list([ALICE, BOB], 3)).status, 200);
+    assert.equal(await disabled(BOB), false);
+    assert.equal((await o.inSite(bob, `/api/docs/${doc}`)).body.access, "owners");
+
+    // A return cut once he is a member again: the next list still gives him back his account
+    assert.equal((await o.list([ALICE], 4)).status, 200);
+    await sql(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+    const [his] = await sql(`SELECT ${accountOf(BOB)}`);
+    await sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE ON users FOR EACH ROW
+      WHEN (NEW.id = ${Number(his)} AND OLD.disabled_at IS NOT NULL AND NEW.disabled_at IS NULL)
+      EXECUTE FUNCTION ${trigger}()`);
+    assert.notEqual((await o.list([ALICE, BOB], 5)).status, 200);
+    await sql(`DROP TRIGGER ${trigger} ON users`);
+    assert.equal(await disabled(BOB), true);
+    assert.equal((await o.list([ALICE, BOB], 6)).status, 200);
+    assert.equal(await disabled(BOB), false);
+    assert.deepEqual(await o.siteMembers(), [ALICE, BOB]);
+
+    // Cut again, then a list without him: he is out of the site too
+    await sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE ON users FOR EACH ROW
+      WHEN (NEW.id = ${Number(his)} AND OLD.disabled_at IS NOT NULL AND NEW.disabled_at IS NULL)
+      EXECUTE FUNCTION ${trigger}()`);
+    assert.equal((await o.list([ALICE], 7)).status, 200);
+    assert.notEqual((await o.list([ALICE, BOB], 8)).status, 200);
+    await sql(`DROP TRIGGER ${trigger} ON users`);
+    assert.deepEqual(await o.siteMembers(), [ALICE, BOB]);
+    assert.equal((await o.list([ALICE], 9)).status, 200);
+    assert.equal(await disabled(BOB), true);
+    assert.deepEqual(await o.siteMembers(), [ALICE]);
+  } finally {
+    await sql(`DROP TRIGGER IF EXISTS ${trigger} ON users`);
+    await sql(`DROP FUNCTION IF EXISTS ${trigger}()`);
+    await enableAgain();
+  }
+});
+
+test("an account an administrator of Grist disabled stays disabled when its person comes back", async () => {
+  const o = await organizationOfItsOwn("by-admin");
+  try {
+    await sql(`UPDATE users SET disabled_at = now(), disabled_reason = NULL WHERE id = ${accountOf(BOB)}`);
+    await o.members({ remove: [BOB], at: at(2) });
+    await o.members({ add: [BOB], at: at(3) });
+    assert.equal(await disabled(BOB), true);
+    assert.equal((await o.list([ALICE], 4)).status, 200);
+    assert.equal((await o.list([ALICE, BOB], 5)).status, 200);
+    assert.equal(await disabled(BOB), true);
+    assert.deepEqual(await o.siteMembers(), [ALICE, BOB]);
+  } finally {
+    await enableAgain();
+  }
+});
+
+test("a person who left finds the site among hers if a Grist administrator enables her by hand", async () => {
+  const o = await organizationOfItsOwn("by-hand");
+  await o.docBy(bob, ALICE);
+  try {
+    await o.members({ remove: [BOB], at: at(2) });
+    await enableAgain();
+    const orgs = await bob.request(`${GRIST}/api/orgs`, { headers: asGrist }).then((r) => r.json() as Promise<any[]>);
+    assert.ok(orgs.some((org) => org.domain === o.site));
+  } finally {
+    await enableAgain();
+  }
+});
+
+test("a departure of someone the site never had disables her account all the same, and her return enables it", async () => {
+  const sites = `/sites/lone-${run}/`;
+  assert.equal((await admin("PUT", sites, { name: "lone" })).status, 201);
+  try {
+    assert.equal((await admin("POST", `${sites}members/`, { remove: [BOB], at: at(2) })).status, 200);
+    assert.equal(await disabled(BOB), true);
+    assert.equal((await admin("POST", `${sites}members/`, { add: [BOB], at: at(3) })).status, 200);
+    assert.equal(await disabled(BOB), false);
+    assert.deepEqual((await admin("GET", sites)).body.members, [BOB]);
+  } finally {
+    await enableAgain();
+  }
+});
+
+test("a return dated before the departure changes nothing", async () => {
+  const o = await organizationOfItsOwn("late-return");
+  try {
+    await o.members({ remove: [BOB], at: at(3) });
+    await o.members({ add: [BOB], at: at(2) });
+    assert.equal((await o.list([ALICE, BOB], 2)).status, 200);
+    assert.equal(await disabled(BOB), true);
+    assert.deepEqual(await o.siteMembers(), [ALICE]);
+  } finally {
+    await enableAgain();
+  }
+});
+
+const withoutSite = (body: object) => admin("POST", `/sites/no-site-${run}/members/`, body);
+
+test("a departure from an organization without a site disables the account all the same", async () => {
+  try {
+    assert.deepEqual(await withoutSite({ remove: [BOB], at: at(2) }), { status: 404, body: { reason: "no_site" } });
+    assert.equal(await disabled(BOB), true);
+    assert.equal((await bob.request(`${GRIST}/api/orgs`, { headers: asGrist })).status, 403);
+  } finally {
+    await enableAgain();
+  }
+});
+
+test("a return to an organization without a site enables the account again, unless it is older than the departure", async () => {
+  try {
+    await withoutSite({ remove: [BOB], at: at(3) });
+    assert.deepEqual(await withoutSite({ add: [BOB], at: at(2) }), { status: 404, body: { reason: "no_site" } });
+    assert.equal(await disabled(BOB), true);
+    await withoutSite({ add: [BOB], at: at(4) });
+    assert.equal(await disabled(BOB), false);
+    assert.equal((await bob.request(`${GRIST}/api/orgs`, { headers: asGrist })).status, 200);
+  } finally {
+    await enableAgain();
+  }
+});
+
+test("a deletion of an organization that fails midway leaves its people as they were, and its replay applies it", async () => {
+  const o = await organizationOfItsOwn("midway");
+  const trigger = `refuse_mark_${run.replace(/\W/g, "_")}`;
+  try {
+    // The last step, the mark of the deletion on the site, fails
+    await sql(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+    await sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE ON twake_sites FOR EACH ROW
+      WHEN (NEW.organization_id = '${o.organization}') EXECUTE FUNCTION ${trigger}()`);
+    assert.notEqual((await admin("DELETE", o.sites)).status, 204);
+    await sql(`DROP TRIGGER ${trigger} ON twake_sites`);
+    assert.deepEqual([await disabled(ALICE), await disabled(BOB)], [false, false]);
+    assert.deepEqual(await o.siteMembers(), [ALICE, BOB]);
+    assert.equal((await admin("DELETE", o.sites)).status, 204);
+    assert.deepEqual([await disabled(ALICE), await disabled(BOB)], [true, true]);
+    assert.deepEqual(await o.siteMembers(), []);
+  } finally {
+    await sql(`DROP TRIGGER IF EXISTS ${trigger} ON twake_sites`);
+    await sql(`DROP FUNCTION IF EXISTS ${trigger}()`);
+    await enableAgain();
+  }
+});
